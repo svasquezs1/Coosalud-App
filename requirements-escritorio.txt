@@ -1,0 +1,4 @@
+# Aplicación de escritorio (ventana propia) y armado del instalador. Las pruebas no lo necesitan.
+-r requirements.txt
+pywebview>=5.3
+pyinstaller>=6.10
