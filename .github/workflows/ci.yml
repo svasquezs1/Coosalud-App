@@ -5,9 +5,11 @@ on:
   pull_request:
 jobs:
   pruebas:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
+        os: [ubuntu-latest, windows-latest]      # el cliente final usa Windows
         python: ["3.11", "3.13"]
     steps:
       - uses: actions/checkout@v4

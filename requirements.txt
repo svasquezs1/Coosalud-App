@@ -1,6 +1,10 @@
 flask>=3.0,<4
 pandas>=2.2,<4
+duckdb>=1.4
+fsspec>=2024.1
+pyarrow>=15
 openpyxl>=3.1
+python-calamine>=0.2
 xlsxwriter>=3.2
 waitress>=3.0
 pyodbc>=5.1,<6

@@ -30,6 +30,7 @@ Thumbs.db
 *.csv
 *.txt
 !requirements.txt
+!requirements-escritorio.txt
 *.parquet
 *.zip
 *.bak

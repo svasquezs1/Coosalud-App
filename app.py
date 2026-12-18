@@ -15,11 +15,12 @@ from flask import (Flask, Request, Response, abort, g, redirect, render_template
 
 from cruce import config as C
 from cruce import proceso as P
-from cruce.exportar import a_bytes
+from cruce.exportar import a_archivo, a_bytes, escribir_csv, escribir_xlsx
 from cruce import municipios as M
 from cruce import sqlserver as S
 from cruce.acceso import Acceso, usuario_del_equipo, usuario_remoto
-from cruce.lectura import clave_columna, columnas_faltantes, leer_tabla, nombres_efectivos, renombrar
+from cruce.lectura import cargar_archivo, clave_columna, columnas_faltantes, leer_tabla, nombres_efectivos, renombrar
+from cruce.motor import Tabla, q, t as _txt
 from cruce.sesion import Almacen, Sesion
 
 
@@ -34,19 +35,41 @@ class PeticionEnMemoria(Request):
 
 app = Flask(__name__)
 app.request_class = PeticionEnMemoria
-app.config["MAX_CONTENT_LENGTH"] = 1024 * 1024 * 1024        # 1 GB por envío
+app.config["MAX_CONTENT_LENGTH"] = int(os.environ.get("CRUCE_MAX_SUBIDA_GB", "4")) * 1024 ** 3   # por envío (en la app de escritorio los archivos se abren desde el disco, sin subirlos)
 almacen = Almacen()
 USUARIO, CLAVE = os.environ.get("CRUCE_USUARIO", "cruce"), os.environ.get("CRUCE_CLAVE", "")
 ACCESO = Acceso.desde_entorno()
 # Si la aplicación solo escucha en este equipo, quien la usa es quien la abrió: se muestra el usuario del equipo.
 USUARIO_LOCAL = usuario_del_equipo() if os.environ.get("CRUCE_HOST", "127.0.0.1") == "127.0.0.1" else None
 
+# Aplicación de escritorio (escritorio.py): diálogos nativos para abrir y guardar archivos, y la llave que solo conoce
+# la ventana de la aplicación. En el navegador quedan en None.
+ESCRITORIO = {"abrir": None, "guardar": None, "llave": None}
+FILAS_EXCEL_RAPIDO = 200_000      # por encima, se sugiere CSV (Excel escribe unas 6.000 filas por segundo)
+
 PASOS = [(1, "Cargar archivos"), (2, "Cruce con BDUA"), (3, "IPS por municipio"), (4, "Documentos y contactos"), (5, "Resumen y descargas")]
 
 
 # ------------------------------------------------------------------ sesión, acceso y cabeceras
+@app.get("/entrar")
+def entrar():
+    """La ventana de escritorio entra con una llave de un solo uso; así otro programa o usuario del mismo equipo no
+    puede abrir la aplicación aunque descubra el puerto."""
+    llave = ESCRITORIO["llave"]
+    if not llave or not secrets.compare_digest(request.args.get("llave", ""), llave):
+        abort(403)
+    resp = redirect(url_for("paso", n=1))
+    resp.set_cookie("llave", llave, httponly=True, samesite="Strict")
+    return resp
+
+
 @app.before_request
 def antes():
+    if ESCRITORIO["llave"] and request.endpoint not in ("entrar", "static"):
+        if not secrets.compare_digest(request.cookies.get("llave", ""), ESCRITORIO["llave"]):
+            return Response("Abra la aplicación desde su acceso directo.", 403)
+    if request.endpoint in ("entrar", "static"):
+        return None
     usuario = USUARIO_LOCAL
     if ACCESO.windows:   # el servidor web de la empresa autentica con Windows y nos dice quién es
         usuario = usuario_remoto(ACCESO, request.remote_addr, request.headers, request.environ)
@@ -65,6 +88,14 @@ def antes():
         g.sid, g.s = almacen.obtener(None)
     g.s.usuario = usuario or ""
     g.usuario = usuario
+    g.s.candado.acquire(); g.candado = g.s.candado      # la base DuckDB de la sesión atiende una petición a la vez
+
+
+@app.teardown_request
+def soltar(_exc=None):
+    c = g.pop("candado", None)
+    if c is not None:
+        c.release()
 
 
 @app.after_request
@@ -89,14 +120,17 @@ def mascara(v: str, activa: bool) -> str:
     v = str(v)
     return v if (not activa or len(v) < 5) else v[:2] + "•" * (len(v) - 4) + v[-2:]
 
-def vista(df: pd.DataFrame | None, columnas: list[tuple[str, str]], limite: int = 100) -> dict:
-    """Primeras filas de una tabla listas para mostrar (con los documentos ocultos si corresponde)."""
+def vista(df, columnas: list[tuple[str, str]], limite: int = 100) -> dict:
+    """Primeras filas de una tabla listas para mostrar (con los documentos ocultos si corresponde).
+    Con una Tabla de DuckDB solo se traen a Python las filas que se muestran."""
     if df is None or not len(df):
         return {"vacia": True}
     ocultar = g.s.ocultar_docs
     cab = [c for c, _ in columnas]
-    filas = [[mascara(v, ocultar) if k == "NUMERO_IDENTIFICACION" else v for k, v in zip([k for _, k in columnas], fila)]
-             for fila in df[[k for _, k in columnas]].head(limite).itertuples(index=False, name=None)]
+    claves = [k for _, k in columnas]
+    primeras = df.head(limite, claves) if isinstance(df, Tabla) else df[claves].head(limite)
+    filas = [[mascara(v, ocultar) if k == "NUMERO_IDENTIFICACION" else v for k, v in zip(claves, fila)]
+             for fila in primeras.itertuples(index=False, name=None)]
     return {"vacia": False, "cab": cab, "filas": filas, "total": len(df), "limite": limite}
 
 app.jinja_env.globals.update(fmt=fmt, pct=pct, vista=vista, PASOS=PASOS)
@@ -104,7 +138,9 @@ app.jinja_env.globals.update(fmt=fmt, pct=pct, vista=vista, PASOS=PASOS)
 
 @app.context_processor
 def contexto():
-    return {"s": getattr(g, "s", None), "mensaje": _pop_mensaje(), "usuario": getattr(g, "usuario", None)}
+    s = getattr(g, "s", None)
+    return {"s": s, "mensaje": _pop_mensaje(), "usuario": getattr(g, "usuario", None), "escritorio": bool(ESCRITORIO["abrir"]),
+            "grande": bool(s is not None and s.r4 is not None and s.r4.final_n > FILAS_EXCEL_RAPIDO)}
 
 def _pop_mensaje():
     if not hasattr(g, "s"):
@@ -173,18 +209,15 @@ def paso(n: int):
         if not s.fecha_ref:
             s.fecha_ref = dt.date.today().isoformat()
         if r is not None:
-            tipos = {}
-            for m in r.docs["MOTIVO"] if len(r.docs) else []:
-                k = m.split(" con ")[0]; tipos[k] = tipos.get(k, 0) + 1
-            ctx.update(por_tipo=sorted(tipos.items(), key=lambda x: -x[1]),
+            ctx.update(por_tipo=r.docs.contar_por("split_part(MOTIVO, ' con ', 1)") if len(r.docs) else [],
                        tabla_docs=vista(r.docs, [("Tipo", "TIPO_IDENTIFICACION"), ("Número", "NUMERO_IDENTIFICACION"), ("Nacimiento", "FECHA_NACIMIENTO"),
                                                  ("Motivo", "MOTIVO"), ("Fuera de base final", "EXCLUIDO_DE_BASE_FINAL")]),
                        tabla_sin=vista(r.sin_contacto, [("Tipo", "TIPO_IDENTIFICACION"), ("Número", "NUMERO_IDENTIFICACION"), ("Motivo", "MOTIVO"),
                                                         ("Depto.", "DEPARTAMENTO_PORTABILIDAD"), ("Municipio", "CIUDAD_PORTABILIDAD")], 50))
     elif n == 5:
         r4 = s.r4
-        top = r4.final["IPS_ASIGNADA"].replace("", "(vacía)").value_counts().head(10)
-        ctx.update(top=[(k, int(v)) for k, v in top.items()], tope=int(top.iloc[0]) if len(top) else 1, descargas=_descargas(s),
+        top = r4.final.contar_por(f"CASE WHEN {_txt('IPS_ASIGNADA')} = '' THEN '(vacía)' ELSE {_txt('IPS_ASIGNADA')} END")[:10]
+        ctx.update(top=top, tope=top[0][1] if top else 1, descargas=_descargas(s),
                    municipios=(mun := _municipios(s)), n_archivos=sum(len(m['archivos']) for m in mun))
     return render_template(f"paso{n}.html", **ctx)
 
@@ -192,9 +225,9 @@ def paso(n: int):
 def _estados(s: Sesion) -> list[tuple[str, int, bool]]:
     if s.nac is None or "ESTADO" not in s.nac.columns:
         return []
-    cuentas = s.nac["ESTADO"].str.strip().str.upper().replace("", "(VACÍO)").value_counts()
+    cuentas = s.nac.contar_por(f"CASE WHEN upper({_txt('ESTADO')}) = '' THEN '(VACÍO)' ELSE upper({_txt('ESTADO')}) END")
     marcados = set(s.estados) if s.estados is not None else set(C.ESTADOS_VIGENTES_CONOCIDOS)
-    return [(k, int(v), k in marcados) for k, v in cuentas.items()]
+    return [(k, int(v), k in marcados) for k, v in cuentas]
 
 def _listo(s: Sesion) -> bool:
     return (s.nac is not None and not columnas_faltantes(s.nac_headers, C.REQ_NAC) and bool(s.bdua)
@@ -202,22 +235,55 @@ def _listo(s: Sesion) -> bool:
 
 
 # ------------------------------------------------------------------ paso 1
+def _poner_nacional(s: Sesion, nombre: str, contenido: bytes | None = None, ruta: str | None = None) -> None:
+    s.invalidar_desde(2)
+    tabla, orig = cargar_archivo(s.con, nombre, contenido, ruta, s.alias)
+    s.liberar_tabla(s.nac)
+    s.nac, s.nac_orig, s.nac_nombre, s.estados = tabla, orig, nombre, None
+    s.nac_headers = nombres_efectivos(s.nac_orig, s.alias)
+
+
+def _poner_bdua(s: Sesion, nombre_archivo: str, contenido: bytes | None = None, ruta: str | None = None) -> None:
+    s.invalidar_desde(2)
+    nombre = os.path.splitext(nombre_archivo)[0]
+    tabla, orig = cargar_archivo(s.con, nombre_archivo, contenido, ruta, s.alias)
+    s.liberar_tabla(s.bdua.get(nombre))
+    s.bdua[nombre], s.bdua_orig[nombre] = tabla, orig
+    s.bdua_headers[nombre] = nombres_efectivos(orig, s.alias)
+
+
 @app.post("/paso/1/subir")
 def subir():
     s: Sesion = g.s
     try:
         f = request.files.get("nacional")
         if f and f.filename:
-            s.nac, s.nac_orig = leer_tabla(f.filename, f.read(), s.alias); s.nac_nombre = f.filename; s.estados = None
-            s.nac_headers = nombres_efectivos(s.nac_orig, s.alias)
-            s.invalidar_desde(2)
+            _poner_nacional(s, f.filename, f.read())
         for f in request.files.getlist("bdua"):
             if f and f.filename:
-                nombre = os.path.splitext(f.filename)[0]
-                s.bdua[nombre], s.bdua_orig[nombre] = leer_tabla(f.filename, f.read(), s.alias)
-                s.bdua_headers[nombre] = nombres_efectivos(s.bdua_orig[nombre], s.alias)
-                s.invalidar_desde(2)
+                _poner_bdua(s, f.filename, f.read())
     except Exception as e:  # archivo dañado, formato no válido, etc.
+        avisar("err", f"No se pudo leer el archivo: {e}")
+    return redirect(url_for("paso", n=1))
+
+
+@app.post("/paso/1/abrir")
+def abrir_del_equipo():
+    """Aplicación de escritorio: abre los archivos directamente desde el disco (sin subirlos), con el diálogo del sistema.
+    Así un CSV de varios GB se lee en segundos y no se copia a la memoria antes de leerlo."""
+    s: Sesion = g.s; que = request.form.get("que", "")
+    if not ESCRITORIO["abrir"]:
+        abort(404)
+    try:
+        rutas = ESCRITORIO["abrir"](varios=(que == "bdua")) or []
+        for ruta in rutas:
+            if que == "nac":
+                _poner_nacional(s, os.path.basename(ruta), ruta=ruta)
+            else:
+                _poner_bdua(s, os.path.basename(ruta), ruta=ruta)
+        if rutas:
+            avisar("ok", f"Se cargaron {len(rutas)} archivo(s) desde el equipo.")
+    except Exception as e:
         avisar("err", f"No se pudo leer el archivo: {e}")
     return redirect(url_for("paso", n=1))
 
@@ -259,11 +325,16 @@ def sql_accion():
                 raise S.ErrorSQL("Seleccione dos tablas diferentes: nacional (SALUS) y BDUA.")
             c = _conexion_de(f, s.sql)
             conn = S.abrir(c)
+            s.invalidar_desde(2)
             try:
-                nac, orig = S.leer_tabla_sql(conn, S.referencia(c.base, tn), s.alias)
-                bdua = {t.partition(".")[2]: S.leer_tabla_sql(conn, S.referencia(c.base, t), s.alias) for t in tb}
+                nac, orig = S.cargar_tabla_sql(conn, S.referencia(c.base, tn), s.con, s.alias)
+                bdua = {t.partition(".")[2]: S.cargar_tabla_sql(conn, S.referencia(c.base, t), s.con, s.alias,
+                                                                       necesarias=(C.REQ_BDUA, [C.COLUMNA_AFL])) for t in tb}
             finally:
                 conn.close()
+            s.liberar_tabla(s.nac)
+            for viejo in s.bdua.values():
+                s.liberar_tabla(viejo)
             s.nac, s.nac_orig, s.nac_nombre, s.estados = nac, orig, f"{tn.partition('.')[2]} (SQL Server)", None
             s.nac_headers = nombres_efectivos(orig, s.alias)
             s.bdua, s.bdua_orig, s.bdua_headers = {}, {}, {}
@@ -282,11 +353,12 @@ def sql_accion():
 @app.post("/paso/1/quitar")
 def quitar():
     s: Sesion = g.s; que = request.form.get("que", "")
+    s.invalidar_desde(2)
     if que == "nac":
+        s.liberar_tabla(s.nac)
         s.nac, s.nac_nombre, s.nac_orig, s.nac_headers, s.estados = None, "", [], [], None
     elif que.startswith("bdua:"):
-        s.bdua.pop(que[5:], None); s.bdua_headers.pop(que[5:], None); s.bdua_orig.pop(que[5:], None)
-    s.invalidar_desde(2)
+        s.liberar_tabla(s.bdua.pop(que[5:], None)); s.bdua_headers.pop(que[5:], None); s.bdua_orig.pop(que[5:], None)
     return redirect(url_for("paso", n=1))
 
 @app.post("/paso/1/continuar")
@@ -491,10 +563,8 @@ def _resumen(s: Sesion) -> pd.DataFrame:
              ("Afiliados en municipios sin regla", b.sin_regla_total), ("Documentos por revisar", len(c.docs)), ("Sin ningún contacto válido", c.cat["ninguno"])]
     return pd.DataFrame(filas, columns=["INDICADOR", "VALOR"])
 
-def _base_final(s: Sesion) -> pd.DataFrame:
-    df = s.r4.final
-    orig = {h.upper(): h for h in s.nac_headers}
-    return df.rename(columns=lambda c: orig.get(c, c))
+def _base_final(s: Sesion):
+    return _con_nombre(s.r4.final, s)
 
 def _descargas(s: Sesion) -> dict:
     return {
@@ -516,9 +586,7 @@ def descargar():
     d = _descargas(s)
     if clave not in d:
         abort(404)
-    datos, mime = a_bytes(d[clave][1](), formato)
-    nombre = f"{clave}_{dt.date.today().isoformat()}.{formato}"
-    return Response(datos, mimetype=mime, headers={"Content-Disposition": f'attachment; filename="{nombre}"'})
+    return _entregar(d[clave][1](), formato, f"{clave}_{dt.date.today().isoformat()}.{formato}")
 
 
 # ------------------------------------------------------------------ paso 5: archivos por municipio e IPS (HU-28, HU-29)
@@ -539,9 +607,28 @@ def _municipios(s: Sesion) -> list[dict]:
     return sorted(por_carpeta.values(), key=lambda m: m["nombre"])
 
 
-def _con_nombre(df: pd.DataFrame, s: Sesion) -> pd.DataFrame:
+def _con_nombre(df, s: Sesion):
+    """Las columnas de la base salen con el nombre que traía el archivo (no en MAYÚSCULAS)."""
     orig = {h.upper(): h for h in s.nac_headers}
+    if isinstance(df, Tabla):
+        copia = Tabla(df.con, df.nombre, df.columns)
+        copia._n = df._n
+        copia.renombre = {c: orig.get(c, c) for c in df.columns}
+        return copia
     return df.rename(columns=lambda c: orig.get(c, c))
+
+
+def _entregar(tabla, formato: str, nombre: str) -> Response:
+    """En la aplicación de escritorio se elige dónde guardar y se escribe directo en el disco (sin pasar por memoria);
+    en el navegador se descarga."""
+    if ESCRITORIO["guardar"]:
+        ruta = ESCRITORIO["guardar"](nombre)
+        if ruta:
+            a_archivo(tabla, ruta, formato)
+            avisar("ok", f"Archivo guardado: {ruta}")
+        return redirect(request.referrer or url_for("paso", n=5))
+    datos, mime = a_bytes(tabla, formato)
+    return _descarga(datos, mime, nombre)
 
 
 def _descarga(datos: bytes, mime: str, nombre: str) -> Response:
@@ -559,8 +646,10 @@ def descargar_municipio():
     if fila.empty:
         abort(404)
     df = _con_nombre(M.filas_del_archivo(s.r4.final, q["reg"], q["dep"], q["mun"], q["ips"]), s)
-    datos, mime = a_bytes(df, formato)
-    return _descarga(datos, mime, f"{fila.iloc[0]['ARCHIVO']}.{formato}")
+    try:
+        return _entregar(df, formato, f"{fila.iloc[0]['ARCHIVO']}.{formato}")
+    finally:
+        df.borrar()
 
 
 @app.get("/descargar_prestador")
@@ -572,8 +661,10 @@ def descargar_prestador():
     if archivo not in set(tabla["ARCHIVO"]):
         abort(404)
     df = _con_nombre(M.filas_del_prestador(s.r4.final, s.prestadores, archivo), s)
-    datos, mime = a_bytes(df, formato)
-    return _descarga(datos, mime, f"{archivo}.{formato}")
+    try:
+        return _entregar(df, formato, f"{archivo}.{formato}")
+    finally:
+        df.borrar()
 
 
 @app.get("/descargar_zip")
@@ -585,15 +676,32 @@ def descargar_zip():
     prest = M.prestadores(s.r4.final, s.prestadores, s.reglas_ips)
     if grupos.empty and prest.empty:
         abort(404)
+    nombre = f"archivos_por_municipio_{dt.date.today().isoformat()}.zip"
+
+    def escribir(destino) -> None:
+        with zipfile.ZipFile(destino, "w", zipfile.ZIP_DEFLATED) as z:
+            partes = [(f"{M.limpiar_nombre(r.NOMBRE_MUNICIPIO)}/{r.ARCHIVO}.{formato}",
+                       lambda r=r: M.filas_del_archivo(s.r4.final, r.REGIMEN, r.DEPARTAMENTO, r.MUNICIPIO, r.IPS)) for r in grupos.itertuples()]
+            partes += [(f"{M.limpiar_nombre(r.CARPETA)}/{r.ARCHIVO}.{formato}",
+                        lambda r=r: M.filas_del_prestador(s.r4.final, s.prestadores, r.ARCHIVO)) for r in prest.itertuples()]
+            for ruta_zip, filas in partes:
+                tabla = filas()
+                try:
+                    with z.open(ruta_zip, "w", force_zip64=True) as f:      # cada archivo se escribe por lotes dentro del ZIP
+                        (escribir_csv if formato == "csv" else escribir_xlsx)(_con_nombre(tabla, s), f)
+                finally:
+                    tabla.borrar()
+
+    if ESCRITORIO["guardar"]:
+        ruta = ESCRITORIO["guardar"](nombre)
+        if ruta:
+            with open(ruta, "wb") as f:
+                escribir(f)
+            avisar("ok", f"Archivo guardado: {ruta}")
+        return redirect(request.referrer or url_for("paso", n=5))
     buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        for r in grupos.itertuples():
-            df = _con_nombre(M.filas_del_archivo(s.r4.final, r.REGIMEN, r.DEPARTAMENTO, r.MUNICIPIO, r.IPS), s)
-            z.writestr(f"{M.limpiar_nombre(r.NOMBRE_MUNICIPIO)}/{r.ARCHIVO}.{formato}", a_bytes(df, formato)[0])
-        for r in prest.itertuples():
-            df = _con_nombre(M.filas_del_prestador(s.r4.final, s.prestadores, r.ARCHIVO), s)
-            z.writestr(f"{M.limpiar_nombre(r.CARPETA)}/{r.ARCHIVO}.{formato}", a_bytes(df, formato)[0])
-    return _descarga(buf.getvalue(), "application/zip", f"archivos_por_municipio_{dt.date.today().isoformat()}.zip")
+    escribir(buf)
+    return _descarga(buf.getvalue(), "application/zip", nombre)
 
 
 COLUMNAS_PRESTADORES = ["ARCHIVO", "DEPARTAMENTO", "MUNICIPIO", "REGIMEN", "IPS_INCLUIDAS", "INCLUIR_SIN_IPS", "IPS_FORZADA", "ADICIONAL", "NOTA"]

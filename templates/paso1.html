@@ -3,8 +3,7 @@
 <form method="post" action="{{ url_for('alias_columnas') }}" class="row ayuda">
   <input type="hidden" name="accion" value="asignar"><input type="hidden" name="falta" value="{{ falta }}">
   <span>Falta <b>{{ falta }}</b>. ¿Cuál columna de su archivo es?</span>
-  <select name="columna" aria-label="Columna de su archivo para {{ falta }}">{% for o in opciones %}<option>{{ o }}
-    </option>{% endfor %}</select>
+  <select name="columna" aria-label="Columna de su archivo para {{ falta }}">{% for o in opciones %}<option>{{ o }}</option>{% endfor %}</select>
   <button class="mini" type="submit" {{ '' if opciones else 'disabled' }}>Usar esta columna</button>
 </form>{% endmacro %}
 {% block contenido %}
@@ -20,6 +19,18 @@
         mes</small></a>
   </div>
 </fieldset>
+{% if escritorio %}
+<div id="carga-local" class="grid g2">
+  <form method="post" action="{{ url_for('abrir_del_equipo') }}" class="box"><input type="hidden" name="que" value="nac">
+    <span class="t">Base del nivel nacional (BD_SINERGIA)</span>
+    <button class="btn sec" type="submit">Elegir archivo en el equipo…</button>
+    <p class="muted">CSV o Excel. Con millones de filas use CSV: se lee directo del disco, sin copiarlo.</p></form>
+  <form method="post" action="{{ url_for('abrir_del_equipo') }}" class="box"><input type="hidden" name="que" value="bdua">
+    <span class="t">Tablas BDUA (una o varias)</span>
+    <button class="btn sec" type="submit">Elegir archivos en el equipo…</button>
+    <p class="muted">Puede elegir varias a la vez, o agregar una y luego otra.</p></form>
+</div>
+{% else %}
 <form method="post" action="{{ url_for('subir') }}" enctype="multipart/form-data" id="carga-local">
   <div class="grid g2">
     <div class="box"><label class="t" for="nacional">Base del nivel nacional (BD_SINERGIA)</label>
@@ -32,6 +43,7 @@
   <div class="row" style="margin-top:12px"><button class="btn sec" type="submit">Subir archivos</button><span
       class="muted">Puede subir primero un grupo y luego otro.</span></div>
 </form>
+{% endif %}
 
 <section id="sql" class="sql-source">
   <h3>Leer directamente desde SQL Server <span class="muted">· sin subir archivos</span></h3>
@@ -61,8 +73,7 @@
     </div>
   </form>
   {% else %}
-  <p class="muted">Servidor <b>{{ s.sql.servidor }}</b> · Base de datos <b>{{ s.sql.base }}</b> · {{ ('usuario de SQL '
-    ~ s.sql.usuario) if s.sql.usuario else 'su usuario de Windows' }}. Seleccione manualmente dos tablas diferentes del
+  <p class="muted">Servidor <b>{{ s.sql.servidor }}</b> · Base de datos <b>{{ s.sql.base }}</b> · {{ ('usuario de SQL ' ~ s.sql.usuario) if s.sql.usuario else 'su usuario de Windows' }}. Seleccione manualmente dos tablas diferentes del
     mes; se muestra el esquema y el nombre completo.</p>
   <form method="post" action="{{ url_for('sql_accion') }}">
     <input type="hidden" name="accion" value="leer">
@@ -166,15 +177,13 @@
   {% else %}
   <p class="muted">Marque los estados de la base nacional que se consideran vigentes. Esto cambia con los estados nuevos
     del nivel nacional, así que se confirma con el área antes de usar los resultados.</p>
-  <div class="estados">{% for e, n_, marcado in estados %}<label><input type="checkbox" name="estado" value="{{ e }}"
-        {{ 'checked' if marcado }}> {{ e }} <span class="muted">({{ fmt(n_) }})</span></label>{% endfor %}</div>
+  <div class="estados">{% for e, n_, marcado in estados %}<label><input type="checkbox" name="estado" value="{{ e }}" {{ 'checked' if marcado }}> {{ e }} <span class="muted">({{ fmt(n_) }})</span></label>{% endfor %}</div>
   {% endif %}
   <h3>Departamentos donde opera Coosalud</h3>
   <div class="row"><input type="text" name="deps" value="{{ s.deps }}" size="16" aria-label="Departamentos"><span
       class="muted">Códigos separados por coma. Se incluyen también los afiliados con portabilidad hacia estos
       departamentos.</span></div>
-  <div class="row" style="margin-top:20px"><button class="btn" type="submit" {{ '' if listo else 'disabled' }}>Continuar
-      al cruce</button></div>
+  <div class="row" style="margin-top:20px"><button class="btn" type="submit" {{ '' if listo else 'disabled' }}>Continuar al cruce</button></div>
 </form>
 {% endif %}
 {% endblock %}

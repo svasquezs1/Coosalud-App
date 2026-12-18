@@ -3,11 +3,8 @@
 <p class="lead">Resultado del ciclo completo. Los archivos se generan al momento, se envían a su navegador y no se
   guardan en el servidor.</p>
 {% set a = s.r2 %}{% set b = s.r3 %}{% set c = s.r4 %}
-<div class="kpis">{{ kpi(a.total,'filas recibidas del nivel nacional') }}{{ kpi(c.final_n,'afiliados en la base
-  final','ok') }}{{ kpi(a.no_cruzan|length,'vigentes que no cruzan con BDUA','bad' if a.no_cruzan|length else 'ok') }}{{
-  kpi(b.por_corregir|length,'IPS por corregir','bad' if b.por_corregir|length else 'ok') }}{{ kpi(b.sin_regla_total,'en
-  municipios sin regla','warn') }}{{ kpi(c.docs|length,'documentos por revisar','warn') }}{{ kpi(c.cat.ninguno,'sin
-  contacto válido') }}</div>
+<div class="kpis">{{ kpi(a.total,'filas recibidas del nivel nacional') }}{{ kpi(c.final_n,'afiliados en la base final','ok') }}{{ kpi(a.no_cruzan|length,'vigentes que no cruzan con BDUA','bad' if a.no_cruzan|length else 'ok') }}{{
+  kpi(b.por_corregir|length,'IPS por corregir','bad' if b.por_corregir|length else 'ok') }}{{ kpi(b.sin_regla_total,'en municipios sin regla','warn') }}{{ kpi(c.docs|length,'documentos por revisar','warn') }}{{ kpi(c.cat.ninguno,'sin contacto válido') }}</div>
 <h3>Afiliados por IPS (10 con más afiliados)</h3>
 <div class="bars">{% for k, n_ in top %}<div class="b"><span>{{ k }}</span>
     <div class="track">
@@ -17,9 +14,10 @@
 <form method="get" action="{{ url_for('descargar') }}">
   <div class="row" style="margin-top:14px"><label class="row">Formato de descarga
       <select name="formato">
-        <option value="xlsx">Excel (.xlsx)</option>
-        <option value="csv">CSV</option>
-      </select></label></div>
+        <option value="xlsx" {{ '' if grande else 'selected' }}>Excel (.xlsx)</option>
+        <option value="csv" {{ 'selected' if grande else '' }}>CSV</option>
+      </select></label>{% if grande %}<span class="muted">Con {{ fmt(s.r4.final_n) }} afiliados se recomienda CSV: sale en segundos;
+      Excel tarda minutos y pasadas 1.048.576 filas sigue en otra hoja.</span>{% endif %}</div>
   <div class="dl" style="margin-top:10px">{% for clave, (nombre, _f, cuantos) in descargas.items() %}
     <button class="btn sec" name="clave" value="{{ clave }}" type="submit" {{ '' if cuantos else 'disabled' }}><span>{{
         nombre }}</span><span>{{ fmt(cuantos) }}</span></button>{% endfor %}
@@ -34,8 +32,8 @@
 {% if municipios %}
 <form method="get" action="{{ url_for('descargar_zip') }}" class="row">
   <label class="row">Formato <select name="formato">
-      <option value="xlsx">Excel (.xlsx)</option>
-      <option value="csv">CSV</option>
+      <option value="xlsx" {{ '' if grande else 'selected' }}>Excel (.xlsx)</option>
+      <option value="csv" {{ 'selected' if grande else '' }}>CSV</option>
     </select></label>
   <button class="btn" type="submit">Descargar todo (ZIP)</button>
   <span class="muted">{{ fmt(municipios|length) }} municipios · {{ fmt(n_archivos) }} archivos</span>

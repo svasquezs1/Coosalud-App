@@ -4,20 +4,20 @@ from __future__ import annotations
 import re
 import pandas as pd
 
-from .proceso import _pad, _t, _u
+from .motor import FILA, Tabla, como_tabla, lista_lit, lit, pad, q, t, u
 
 SIN_REGIMEN, SIN_IPS = "SIN REGIMEN", "SIN IPS"
 
 
-def _claves(final: pd.DataFrame) -> pd.DataFrame:
-    """Régimen, departamento y municipio (los de portabilidad, como en la revisión de IPS) y la IPS de cada afiliado."""
-    nom = _t(final["NOM_IPS"]) if "NOM_IPS" in final.columns else pd.Series("", index=final.index)
-    return pd.DataFrame({
-        "REGIMEN": _u(final["REGIMEN"]).replace("", SIN_REGIMEN),
-        "DEPARTAMENTO": _pad(final["DEPARTAMENTO_PORTABILIDAD"], 2),
-        "MUNICIPIO": _pad(final["CIUDAD_PORTABILIDAD"], 3),
-        "IPS": _t(final["IPS_ASIGNADA"]).replace("", SIN_IPS),
-        "NOM_IPS": nom})
+def _claves_sql(final: Tabla) -> dict[str, str]:
+    """Régimen, departamento y municipio (los de portabilidad, como en la revisión de IPS) y la IPS de cada afiliado, en SQL."""
+    return {
+        "REGIMEN": f"(CASE WHEN {u('REGIMEN')} = '' THEN {lit(SIN_REGIMEN)} ELSE {u('REGIMEN')} END)",
+        "DEPARTAMENTO": pad(t("DEPARTAMENTO_PORTABILIDAD"), 2),
+        "MUNICIPIO": pad(t("CIUDAD_PORTABILIDAD"), 3),
+        "IPS": f"(CASE WHEN {t('IPS_ASIGNADA')} = '' THEN {lit(SIN_IPS)} ELSE {t('IPS_ASIGNADA')} END)",
+        "IPS_CRUDA": t("IPS_ASIGNADA"),
+        "NOM_IPS": t("NOM_IPS") if "NOM_IPS" in final.columns else "''"}
 
 
 def limpiar_nombre(texto: str) -> str:
@@ -37,20 +37,28 @@ def cubiertos_por_prestadores(prestadores: list[dict] | None) -> set[tuple[str, 
             for d in (prestadores or []) if not d.get("adicional")}
 
 
-def agrupar(final: pd.DataFrame, reglas: list[dict], prestadores: list[dict] | None = None) -> pd.DataFrame:
+def agrupar(final, reglas: list[dict], prestadores: list[dict] | None = None) -> pd.DataFrame:
     """Una fila por archivo: régimen + municipio + IPS, con el número de afiliados y el nombre del archivo.
     Nombre: «BD <RÉGIMEN> - <MUNICIPIO> <nombre de la IPS>» (si la base no trae el nombre, se usa el código de la IPS)."""
     cols = ["REGIMEN", "DEPARTAMENTO", "MUNICIPIO", "IPS", "NOM_IPS", "NOMBRE_MUNICIPIO", "AFILIADOS", "ARCHIVO"]
+    final = como_tabla(final)
     if len(final) == 0:
         return pd.DataFrame(columns=cols)
-    k = _claves(final)
+    k = _claves_sql(final)
     cubiertos = cubiertos_por_prestadores(prestadores)          # esos régimen+municipio se arman por prestador (ver más abajo)
+    donde = ""
     if cubiertos:
-        k = k[[(d, m, r) not in cubiertos and (d, m, "*") not in cubiertos for d, m, r in zip(k["DEPARTAMENTO"], k["MUNICIPIO"], k["REGIMEN"])]]
-        if k.empty:
-            return pd.DataFrame(columns=cols)
-    g = (k.assign(_n=1).groupby(["REGIMEN", "DEPARTAMENTO", "MUNICIPIO", "IPS"], sort=True)
-         .agg(NOM_IPS=("NOM_IPS", lambda x: next((v for v in x if v), "")), AFILIADOS=("_n", "sum")).reset_index())
+        tuplas = ", ".join(f"({lit(d)}, {lit(m)}, {lit(r)})" for d, m, r in sorted(cubiertos))
+        donde = (f"WHERE ({k['DEPARTAMENTO']}, {k['MUNICIPIO']}, {k['REGIMEN']}) NOT IN ({tuplas}) "
+                 f"AND ({k['DEPARTAMENTO']}, {k['MUNICIPIO']}, '*') NOT IN ({tuplas})")
+    g = final.con.execute(f"""
+        SELECT REGIMEN, DEPARTAMENTO, MUNICIPIO, IPS, coalesce(arg_min(NOM_IPS, {FILA}) FILTER (WHERE NOM_IPS <> ''), '') AS NOM_IPS,
+               count(*)::BIGINT AS AFILIADOS
+        FROM (SELECT {k['REGIMEN']} AS REGIMEN, {k['DEPARTAMENTO']} AS DEPARTAMENTO, {k['MUNICIPIO']} AS MUNICIPIO, {k['IPS']} AS IPS,
+                     {k['NOM_IPS']} AS NOM_IPS, {FILA} FROM {final.ref} {donde})
+        GROUP BY 1, 2, 3, 4 ORDER BY 1, 2, 3, 4""").df()
+    if g.empty:
+        return pd.DataFrame(columns=cols)
     nombres = _nombres_municipio(reglas)
     g["NOMBRE_MUNICIPIO"] = [nombres.get((d, m), f"{d}-{m}") for d, m in zip(g["DEPARTAMENTO"], g["MUNICIPIO"])]
     g["ARCHIVO"] = [limpiar_nombre(f"BD {r} - {mun.upper()} {nom or ips}")
@@ -65,55 +73,71 @@ def _lista(texto) -> list[str]:
     return [x for x in re.split(r"[;,\s]+", str(texto or "").strip()) if x]
 
 
-def _filas_de_regla(final: pd.DataFrame, k: pd.DataFrame, ips_cruda: pd.Series, d: dict) -> pd.Series:
-    """Quiénes entran por una regla de prestador: municipio y régimen, y la IPS (cualquiera, una lista, o sin IPS)."""
-    m = (k["DEPARTAMENTO"] == str(d["dep"]).strip().zfill(2)) & (k["MUNICIPIO"] == str(d["mun"]).strip().zfill(3))
+def _filas_de_regla(k: dict, d: dict) -> str:
+    """Condición SQL de quiénes entran por una regla de prestador: municipio y régimen, y la IPS (cualquiera, una lista, o sin IPS)."""
+    m = [f"{k['DEPARTAMENTO']} = {lit(str(d['dep']).strip().zfill(2))}", f"{k['MUNICIPIO']} = {lit(str(d['mun']).strip().zfill(3))}"]
     reg = str(d.get("reg", "*")).strip().upper() or "*"
     if reg != "*":
-        m &= k["REGIMEN"] == reg
+        m.append(f"{k['REGIMEN']} = {lit(reg)}")
     codigos = _lista(d.get("ips", "*"))
     if codigos and "*" not in codigos:
-        dentro = ips_cruda.isin(codigos)
-        m &= (dentro | (ips_cruda == "")) if d.get("sin_ips") else dentro
-    return m
+        dentro = f"{k['IPS_CRUDA']} IN {lista_lit(codigos)}"
+        m.append(f"({dentro} OR {k['IPS_CRUDA']} = '')" if d.get("sin_ips") else dentro)
+    return "(" + " AND ".join(m) + ")"
 
 
-def prestadores(final: pd.DataFrame, prestadores_: list[dict], reglas: list[dict]) -> pd.DataFrame:
+def _reglas_del_archivo(prestadores_: list[dict], archivo: str) -> list[dict]:
+    return [d for d in prestadores_ if limpiar_nombre(d["archivo"]) == limpiar_nombre(archivo)]
+
+
+def prestadores(final, prestadores_: list[dict], reglas: list[dict]) -> pd.DataFrame:
     """Una fila por archivo de prestador: nombre, carpeta (municipio, o «VARIOS MUNICIPIOS»), afiliados y municipios.
     Un afiliado puede estar en varios archivos (como en las consultas del área), pero nunca dos veces en el mismo."""
     cols = ["ARCHIVO", "CARPETA", "AFILIADOS", "MUNICIPIOS"]
+    final = como_tabla(final)
     if len(final) == 0 or not prestadores_:
         return pd.DataFrame(columns=cols)
-    nombres, filas = _nombres_municipio(reglas), []
-    for archivo in dict.fromkeys(d["archivo"] for d in prestadores_):
+    k = _claves_sql(final)
+    nombres, archivos = _nombres_municipio(reglas), list(dict.fromkeys(d["archivo"] for d in prestadores_))
+    # todos los conteos en una sola pasada por la base
+    conteos = final.con.execute("SELECT " + ", ".join(
+        f"count(*) FILTER (WHERE {' OR '.join(_filas_de_regla(k, d) for d in _reglas_del_archivo(prestadores_, a)) or 'false'})"
+        for a in archivos) + f" FROM {final.ref}").fetchall()[0]
+    filas = []
+    for archivo, n in zip(archivos, conteos):
         reglas_a = [d for d in prestadores_ if d["archivo"] == archivo]
-        n = len(filas_del_prestador(final, prestadores_, archivo))
         muns = sorted({(str(d["dep"]).zfill(2), str(d["mun"]).zfill(3)) for d in reglas_a})
         carpeta = nombres.get(muns[0], f"{muns[0][0]}-{muns[0][1]}") if len(muns) == 1 else "VARIOS MUNICIPIOS"
-        filas.append(dict(ARCHIVO=limpiar_nombre(archivo), CARPETA=carpeta, AFILIADOS=n, MUNICIPIOS=len(muns)))
+        filas.append(dict(ARCHIVO=limpiar_nombre(archivo), CARPETA=carpeta, AFILIADOS=int(n), MUNICIPIOS=len(muns)))
     return pd.DataFrame(filas, columns=cols)
 
 
-def filas_del_prestador(final: pd.DataFrame, prestadores_: list[dict], archivo: str) -> pd.DataFrame:
-    """Afiliados de un archivo de prestador. Si una regla cambia la IPS (IPS_FORZADA), el archivo sale con esa IPS."""
-    k = _claves(final); ips_cruda = _t(final["IPS_ASIGNADA"])
-    quita = limpiar_nombre
-    reglas_a = [d for d in prestadores_ if quita(d["archivo"]) == quita(archivo)]
-    entra = pd.Series(False, index=final.index); forzada = pd.Series("", index=final.index)
-    for d in reglas_a:
-        m = _filas_de_regla(final, k, ips_cruda, d)
-        entra |= m
-        if str(d.get("forzada", "")).strip():
-            forzada = forzada.mask(m, str(d["forzada"]).strip())
-    out = final[entra.to_numpy()].copy()
-    cambia = forzada[entra].to_numpy() != ""
-    if cambia.any():
-        out.loc[cambia, "IPS_ASIGNADA"] = forzada[entra].to_numpy()[cambia]
-    return out.reset_index(drop=True)
+def filas_del_prestador(final, prestadores_: list[dict], archivo: str) -> Tabla:
+    """Afiliados de un archivo de prestador. Si una regla cambia la IPS (IPS_FORZADA), el archivo sale con esa IPS
+    (si varias reglas la cambian, gana la última)."""
+    final = como_tabla(final)
+    k = _claves_sql(final)
+    reglas_a = _reglas_del_archivo(prestadores_, archivo)
+    entra = " OR ".join(_filas_de_regla(k, d) for d in reglas_a) or "false"
+    forzadas = [(d, str(d.get("forzada", "")).strip()) for d in reglas_a if str(d.get("forzada", "")).strip()]
+    sel = []
+    for c in final.columns:
+        if c == "IPS_ASIGNADA" and forzadas:
+            casos = " ".join(f"WHEN {_filas_de_regla(k, d)} THEN {lit(fz)}" for d, fz in reversed(forzadas))
+            sel.append(f"CASE {casos} ELSE {q(c)} END AS {q(c)}")
+        else:
+            sel.append(q(c))
+    out = Tabla.crear(final.con, f"SELECT {', '.join(sel)}, {FILA} FROM {final.ref} WHERE {entra}", vista=True, prefijo="prest")
+    out._columnas, out.renombre = list(final.columns), dict(final.renombre)
+    return out
 
 
-def filas_del_archivo(final: pd.DataFrame, regimen: str, departamento: str, municipio: str, ips: str) -> pd.DataFrame:
+def filas_del_archivo(final, regimen: str, departamento: str, municipio: str, ips: str) -> Tabla:
     """Afiliados de un archivo (los mismos criterios con que se agrupó)."""
-    k = _claves(final)
-    mascara = ((k["REGIMEN"] == regimen) & (k["DEPARTAMENTO"] == departamento) & (k["MUNICIPIO"] == municipio) & (k["IPS"] == ips))
-    return final[mascara.to_numpy()].reset_index(drop=True)
+    final = como_tabla(final)
+    k = _claves_sql(final)
+    donde = (f"{k['REGIMEN']} = {lit(regimen)} AND {k['DEPARTAMENTO']} = {lit(departamento)} AND "
+             f"{k['MUNICIPIO']} = {lit(municipio)} AND {k['IPS']} = {lit(ips)}")
+    out = Tabla.crear(final.con, f"SELECT {final.seleccion()}, {FILA} FROM {final.ref} WHERE {donde}", vista=True, prefijo="arch")
+    out._columnas, out.renombre = list(final.columns), dict(final.renombre)
+    return out

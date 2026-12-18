@@ -51,10 +51,7 @@
   {% set r = s.r3 %}
   {% if r %}
   <div id="resultados">
-    <div class="kpis">{{ kpi(r.total,'afiliados revisados') }}{{ kpi(r.correctas,'con la IPS correcta (' ~
-      pct(r.correctas, r.total) ~ ')','ok') }}{{ kpi(r.por_corregir|length,'con IPS por corregir (' ~
-      pct(r.por_corregir|length, r.total) ~ ')','bad' if r.por_corregir|length else 'ok') }}{{ kpi(r.sin_regla_total,'en
-      municipios sin regla','warn') }}</div>
+    <div class="kpis">{{ kpi(r.total,'afiliados revisados') }}{{ kpi(r.correctas,'con la IPS correcta (' ~ pct(r.correctas, r.total) ~ ')','ok') }}{{ kpi(r.por_corregir|length,'con IPS por corregir (' ~ pct(r.por_corregir|length, r.total) ~ ')','bad' if r.por_corregir|length else 'ok') }}{{ kpi(r.sin_regla_total,'en municipios sin regla','warn') }}</div>
     {% if r.aplicado %}<div class="msg info">La IPS propuesta ya está aplicada en la copia de trabajo (la columna
       IPS_ORIGINAL guarda la anterior). Los archivos cargados no se modifican.</div>
     {% else %}<div class="msg info">No se aplicó ninguna corrección: la copia de trabajo conserva la IPS actual.</div>{%

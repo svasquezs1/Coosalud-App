@@ -41,8 +41,7 @@
 {% if r %}
 <div id="resultados">
   <h3>Documentos</h3>
-  <div class="kpis">{{ kpi(r.total,'afiliados revisados') }}{{ kpi(r.docs|length,'documentos por revisar (' ~
-    pct(r.docs|length, r.total) ~ ')','warn' if r.docs|length else 'ok') }}{{ kpi(r.final_n,'en la base final','ok')
+  <div class="kpis">{{ kpi(r.total,'afiliados revisados') }}{{ kpi(r.docs|length,'documentos por revisar (' ~ pct(r.docs|length, r.total) ~ ')','warn' if r.docs|length else 'ok') }}{{ kpi(r.final_n,'en la base final','ok')
     }}{% if r.excluir_cn %}{{ kpi(r.cn_vencidos,'CN fuera de plazo excluidos') }}{% endif %}</div>
   {% if por_tipo %}<div class="chips">{% for k, v in por_tipo %}<span class="chip">{{ k }}: {{ fmt(v) }}</span>{% endfor
     %}</div>{% endif %}
@@ -51,9 +50,7 @@
   {% if not r.tiene_contacto %}<div class="msg info">La base no trae las columnas CELULAR y CORREO_ELECTRONICO, así que
     no se revisaron contactos.</div>
   {% else %}
-  <div class="kpis">{{ kpi(r.cat.ambos,'con celular y correo válidos','ok') }}{{ kpi(r.cat.solo_cel,'solo celular
-    válido') }}{{ kpi(r.cat.solo_mail,'solo correo válido') }}{{ kpi(r.cat.ninguno,'sin ningún contacto válido','bad' if
-    r.cat.ninguno else 'ok') }}</div>
+  <div class="kpis">{{ kpi(r.cat.ambos,'con celular y correo válidos','ok') }}{{ kpi(r.cat.solo_cel,'solo celular válido') }}{{ kpi(r.cat.solo_mail,'solo correo válido') }}{{ kpi(r.cat.ninguno,'sin ningún contacto válido','bad' if r.cat.ninguno else 'ok') }}</div>
   <div class="chips"><span class="chip">Celulares con formato inválido: {{ fmt(r.cat.cel_invalido) }}</span><span
       class="chip">Correos con formato inválido: {{ fmt(r.cat.mail_invalido) }}</span><span class="chip warn">Celulares
       compartidos por varios afiliados: {{ fmt(r.celulares_compartidos) }} números en {{ fmt(r.afiliados_cel_compartido)
