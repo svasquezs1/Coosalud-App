@@ -8,7 +8,7 @@ import pandas as pd
 
 from .config import COLUMNA_AFL, OPT_NAC
 from .lectura import columnas_faltantes
-from .motor import FILA, ej, Tabla, como_tabla, lista_lit, lit, pad, q, t, u
+from .motor import FILA, compactar, ej, Tabla, como_tabla, lista_lit, lit, pad, q, t, u
 
 # ---------------------------------------------------------------- utilidades
 def _t(s: pd.Series) -> pd.Series:
@@ -110,13 +110,16 @@ def cruzar(nac, bdua: dict, estados_vigentes: set[str],
 
     # Un registro por persona (tipo|número); si está repetido, se prefiere el de portabilidad hacia la zona.
     # El orden de la base es el de la primera aparición de cada persona.
-    cols = nac.seleccion()
-    base = Tabla.crear(con, f"""
-        WITH alc AS (SELECT *, upper({t('TIPO_IDENTIFICACION')}) || '|' || {t('NUMERO_IDENTIFICACION')} AS __llave_cruce, {port} AS __port_cruce
-                     FROM {nac.ref} WHERE {vig} AND {alcance}),
-             elegido AS (SELECT *, min({FILA}) OVER (PARTITION BY __llave_cruce) AS __primera_cruce,
-                                row_number() OVER (PARTITION BY __llave_cruce ORDER BY __port_cruce DESC, {FILA}) AS __rn_cruce FROM alc)
-        SELECT {cols}, row_number() OVER (ORDER BY __primera_cruce) - 1 AS {FILA} FROM elegido WHERE __rn_cruce = 1""", prefijo="base")
+    # Primero se eligen las filas (solo llave y orden) y la base es una vista sobre la nacional: no se copian las columnas.
+    elegidas = Tabla.crear(con, f"""
+        WITH alc AS (SELECT {FILA} AS __fila_nac, upper({t('TIPO_IDENTIFICACION')}) || '|' || {t('NUMERO_IDENTIFICACION')} AS __llave_cruce,
+                            {port} AS __port_cruce FROM {nac.ref} WHERE {vig} AND {alcance}),
+             elegido AS (SELECT *, min(__fila_nac) OVER (PARTITION BY __llave_cruce) AS __primera_cruce,
+                                row_number() OVER (PARTITION BY __llave_cruce ORDER BY __port_cruce DESC, __fila_nac) AS __rn_cruce FROM alc)
+        SELECT __fila_nac, row_number() OVER (ORDER BY __primera_cruce) - 1 AS {FILA} FROM elegido WHERE __rn_cruce = 1""", prefijo="elegidas")
+    aux.append(elegidas)
+    base = Tabla.crear(con, f"SELECT {', '.join('n.' + q(c) for c in nac.columns)}, e.{FILA} FROM {elegidas.ref} e "
+                            f"JOIN {nac.ref} n ON n.{FILA} = e.__fila_nac", vista=True, prefijo="base")
     base._columnas = list(nac.columns)
     base_n = len(base)
 
@@ -170,6 +173,7 @@ def cruzar(nac, bdua: dict, estados_vigentes: set[str],
         solo_numero=llaves == ["solo_numero"], llave=llaves[0], sin_llave=sin_llave, base=base,
         llaves=llaves, por_llave=por_llave)
     r._aux = aux
+    compactar(con)
     return r
 
 
@@ -262,6 +266,7 @@ def revisar_ips(base, reglas: list[dict], aplicar: bool) -> ResultadoIPS:
     r = ResultadoIPS(total=total, correctas=ok, por_corregir=por_corregir, sin_regla=sr,
                      sin_regla_total=int(sr["AFILIADOS"].sum()) if len(sr) else 0, aplicado=aplicar, base=base2)
     r._aux = aux
+    compactar(con)
     return r
 
 
@@ -425,4 +430,5 @@ def revisar_documentos_y_contactos(base2, reglas_doc: list[dict], fecha_ref: pd.
                       tiene_contacto=tiene, cat=cat, celulares_compartidos=dup_n, afiliados_cel_compartido=dup_afi,
                       cn_vencidos=cn_venc, excluir_cn=excluir_cn, final=final)
     r._aux = aux
+    compactar(con)
     return r

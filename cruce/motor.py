@@ -44,6 +44,10 @@ def conectar() -> "duckdb.DuckDBPyConnection":
     (ni archivos temporales): si hace falta más memoria de la que hay, la operación falla con un mensaje.
     Con CRUCE_TEMP_DIR se permite usar esa carpeta como apoyo cuando falta RAM."""
     con = duckdb.connect(":memory:")
+    # Base en memoria COMPRIMIDA: 10 millones de filas x 37 columnas pasan de ~6,5 GB a menos de 1 GB de RAM.
+    # La compresión se aplica en cada CHECKPOINT (ver compactar()).
+    ej(con, "ATTACH ':memory:' AS datos (COMPRESS)")
+    ej(con, "USE datos")
     temp = os.environ.get("CRUCE_TEMP_DIR", "").strip()
     ej(con, "SET temp_directory = ?", [temp])
     ej(con, "SET preserve_insertion_order = true")
@@ -51,6 +55,22 @@ def conectar() -> "duckdb.DuckDBPyConnection":
     if limite:
         ej(con, "SET memory_limit = ?", [limite])
     return con
+
+
+def _tiene_datos(con) -> bool:
+    """¿La conexión tiene la base comprimida «datos»? (las de conectar() sí; un cursor nuevo arranca en «memory»)."""
+    try:
+        return bool(con.execute("SELECT count(*) FROM duckdb_databases() WHERE database_name = 'datos'").fetchall()[0][0])
+    except Exception:
+        return False
+
+
+def compactar(con) -> None:
+    """Comprime en memoria lo recién creado (las tablas grandes se comprimen al hacer CHECKPOINT)."""
+    try:
+        ej(con, "CHECKPOINT datos")
+    except Exception:
+        pass
 
 
 _por_hilo = threading.local()
@@ -175,18 +195,31 @@ class Tabla:
             return pd.DataFrame(columns=columnas or [])
         return self.con.execute(self.sql(columnas)).df().reset_index(drop=True)
 
+    def rangos(self, filas: int = 1_000_000):
+        """Tramos de _fila de ~``filas`` filas. Ordenar 7 millones de filas anchas de una vez no cabe en memoria;
+        por tramos, cada orden es pequeño y el resultado sale en el mismo orden."""
+        if not self.nombre:
+            return []
+        lo, hi = self.con.execute(f"SELECT min({FILA}), max({FILA}) FROM {self.ref}").fetchall()[0]
+        if lo is None:
+            return []
+        return [(a, min(a + filas, hi + 1)) for a in range(int(lo), int(hi) + 1, filas)]
+
     def lotes(self, columnas: list[str] | None = None, donde: str = "", filas: int = 100_000, renombrar: bool = False):
-        """Recorre la tabla por lotes (DataFrames de pandas) sin cargarla entera en Python."""
+        """Recorre la tabla por lotes (DataFrames de pandas) sin cargarla entera en Python, tramo por tramo."""
         if not self.nombre or not self.columns:
             return
         cur = self.con.cursor()
         try:
-            cur.execute(self.sql(columnas, donde=donde, renombrar=renombrar))
-            while True:
-                lote = cur.fetch_df_chunk(max(1, filas // 2048))
-                if lote is None or len(lote) == 0:
-                    break
-                yield lote
+            ej(cur, "USE datos") if _tiene_datos(cur) else None
+            for a, b in self.rangos():
+                tramo = f"{FILA} >= {a} AND {FILA} < {b}" + (f" AND ({donde})" if donde else "")
+                cur.execute(self.sql(columnas, donde=tramo, renombrar=renombrar))
+                while True:
+                    lote = cur.fetch_df_chunk(max(1, filas // 2048))
+                    if lote is None or len(lote) == 0:
+                        break
+                    yield lote
         finally:
             cur.close()
 

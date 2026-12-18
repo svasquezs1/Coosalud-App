@@ -96,16 +96,23 @@ def a_archivo(df, ruta: str, formato: str = "xlsx") -> None:
     """Escribe directo en la ruta elegida (aplicación de escritorio). Para CSV de una Tabla usa la exportación de DuckDB,
     que escribe millones de filas en segundos."""
     if formato == "csv" and isinstance(df, Tabla) and df.columns:
-        parcial = ruta + ".parcial"
+        sel = ", ".join(f"nullif({q(c)}, '') AS {q(df.renombre.get(c, c))}" for c in df.columns)
+        partes = []
         try:
-            sel = ", ".join(f"nullif({q(c)}, '') AS {q(df.renombre.get(c, c))}" for c in df.columns)
-            ej(df.con, f"COPY (SELECT {sel} FROM {df.ref} ORDER BY _fila) TO {lit(parcial)} (FORMAT csv, HEADER true, DELIMITER ',')")
-            with open(ruta, "wb") as out, open(parcial, "rb") as src:
+            with open(ruta, "wb") as out:
                 out.write("\ufeff".encode("utf-8"))
-                shutil.copyfileobj(src, out, 16 * 1024 * 1024)
+                for i, (a, b) in enumerate(df.rangos() or [(0, 0)]):        # por tramos: cada orden es pequeño
+                    parte = f"{ruta}.parte{i}"
+                    partes.append(parte)
+                    ej(df.con, f"COPY (SELECT {sel} FROM {df.ref} WHERE _fila >= {a} AND _fila < {b} ORDER BY _fila) "
+                               f"TO {lit(parte)} (FORMAT csv, HEADER {'true' if i == 0 else 'false'}, DELIMITER ',')")
+                    with open(parte, "rb") as src:
+                        shutil.copyfileobj(src, out, 16 * 1024 * 1024)
+                    os.remove(parte)
         finally:
-            if os.path.exists(parcial):
-                os.remove(parcial)
+            for parte in partes:
+                if os.path.exists(parte):
+                    os.remove(parte)
         return
     with open(ruta, "wb") as out:
         if formato == "csv":

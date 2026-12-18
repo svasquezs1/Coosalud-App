@@ -103,16 +103,27 @@ def columnas_faltantes(encabezados: list[str], requeridas: list[str]) -> list[st
 _ESPACIOS = " \t\r\n\x0b\x0c\xa0"
 
 
-def _normalizar_sql(expr: str) -> str:
-    s = f"coalesce(trim(CAST({expr} AS VARCHAR), '{_ESPACIOS}'), '')"
+def _recortar_sql(expr: str) -> str:
+    """Quita espacios a los lados (como str.strip). trim() con esa lista de caracteres es lento con cientos de millones
+    de celdas, así que solo se llama cuando el primer o el último carácter es un espacio (3 veces más rápido)."""
+    x = f"CAST({expr} AS VARCHAR)"
+    codigos = ", ".join(str(ord(c)) for c in _ESPACIOS)
+    return (f"(CASE WHEN {x} IS NULL THEN '' WHEN unicode({x}) IN ({codigos}) OR unicode(reverse({x})) IN ({codigos}) "
+            f"THEN trim({x}, '{_ESPACIOS}') ELSE {x} END)")
+
+
+def _normalizar_sql(s: str) -> str:
+    """``s`` ya viene recortado (ver _recortar_sql): se calcula una sola vez por celda en una subconsulta."""
     return (f"(CASE WHEN length({s}) = 19 AND regexp_full_match({s}, '\\d{{4}}-\\d{{2}}-\\d{{2}} 00:00:00') "
             f"THEN replace(substr({s}, 1, 10), '-', '/') "
             f"WHEN {s} LIKE '%.0' AND regexp_full_match({s}, '\\d+\\.0') THEN substr({s}, 1, length({s}) - 2) "
             f"WHEN {s} IN ('nan', 'NaT', 'None') THEN '' ELSE {s} END)")
 
 
-def _crear_desde(con, origen_sql: str, columnas_origen: list[str], alias: list[dict] | None):
-    from .motor import Tabla, ej, nuevo_nombre, q
+def _crear_desde(con, origen_sql: str, columnas_origen: list[str], alias: list[dict] | None, lector=None):
+    """``lector``: otra instancia de DuckDB que lee el origen (un CSV grande) y entrega las filas por partes; así
+    la lectura no acumula memoria en la base de la sesión. Sin ella se copia de una vez (tablas pequeñas o ya en memoria)."""
+    from .motor import Tabla, compactar, ej, nuevo_nombre, q
     originales = [str(c).strip() for c in columnas_origen]
     vistos, idx = set(), []
     for i, o in enumerate(originales):                       # columnas repetidas (sin importar mayúsculas): la primera
@@ -120,12 +131,57 @@ def _crear_desde(con, origen_sql: str, columnas_origen: list[str], alias: list[d
             vistos.add(o.upper()); idx.append(i)
     originales = [originales[i] for i in idx]
     cruda = nuevo_nombre("crudo")
-    cols = ", ".join(f"{_normalizar_sql(q(columnas_origen[i]))} AS c{j}" for j, i in enumerate(idx))
-    ej(con, f"CREATE TABLE {q(cruda)} AS SELECT {cols} FROM {origen_sql}")
+    recortes = ", ".join(f"{_recortar_sql(q(columnas_origen[i]))} AS s{j}" for j, i in enumerate(idx))
+    cols = ", ".join(f"{_normalizar_sql(f's{j}')} AS c{j}" for j in range(len(idx)))
+    consulta = f"SELECT {cols} FROM (SELECT {recortes} FROM {origen_sql})"
+    if lector is None:
+        ej(con, f"CREATE TABLE {q(cruda)} AS {consulta}")
+        compactar(con)
+    else:
+        _cargar_por_partes(con, cruda, consulta, lector)
     tabla = Tabla(con, nuevo_nombre("v"))
     tabla.cruda, tabla.originales = cruda, originales
     renombrar(tabla, originales, alias or [])
     return tabla, originales
+
+
+FILAS_POR_PARTE = 1_000_000
+
+
+def _cargar_por_partes(con, destino: str, consulta: str, lector_con) -> None:
+    """Llena la tabla de a un millón de filas y comprime cada parte en memoria (CHECKPOINT). Cargada de una vez,
+    una base de 10 millones de filas x 37 columnas ocupa ~7,5 GB de RAM; por partes, menos de 2 GB."""
+    from .motor import compactar, ej, q
+    escritor = con.cursor()
+    try:
+        ej(escritor, "USE datos")
+        lector = lector_con.sql(consulta).to_arrow_reader(FILAS_POR_PARTE)
+    except Exception:
+        escritor.close()
+        raise
+    try:
+        import pyarrow as pa
+        pendientes, n, creada = [], 0, False
+
+        def volcar():
+            nonlocal pendientes, n, creada
+            parte = pa.Table.from_batches(pendientes, schema=lector.schema)
+            escritor.register("parte_carga", parte)
+            try:
+                ej(escritor, (f"INSERT INTO {q(destino)} " if creada else f"CREATE TABLE {q(destino)} AS ") + "SELECT * FROM parte_carga")
+            finally:
+                escritor.unregister("parte_carga")
+            creada, pendientes, n = True, [], 0
+            compactar(escritor)
+
+        for lote in lector:
+            pendientes.append(lote); n += lote.num_rows
+            if n >= FILAS_POR_PARTE:
+                volcar()
+        if pendientes or not creada:
+            volcar()
+    finally:
+        escritor.close()
 
 
 def _rehacer_vista(tabla, efectivos: list[str]) -> None:
@@ -165,28 +221,31 @@ def cargar_archivo(con, nombre: str, contenido: bytes | None = None, ruta: str |
         else:
             cabeza = contenido[:64 * 1024]
         sep = _separador(decodificar(cabeza.split(b"\n", 1)[0]))
-        if ruta:
-            origen = _csv_sql(ruta, sep, "utf-8")
-            try:
-                con.execute(f"SELECT count(*) FROM {origen}").fetchall()[0]      # falla aquí si no es UTF-8
-            except Exception as e:
-                if "unicode" not in str(e).lower():
-                    raise
-                origen = _csv_sql(ruta, sep, "latin-1")
-            columnas = [d[0] for d in con.execute(f"SELECT * FROM {origen} LIMIT 0").description]
-            return _crear_desde(con, origen, columnas, alias)
+        import duckdb
+        lector = duckdb.connect(":memory:")
         try:
-            contenido.decode("utf-8")
-            datos = contenido
-        except UnicodeDecodeError:
-            datos = contenido.decode("cp1252", errors="replace").encode("utf-8")
-        rel = con.read_csv(_io.BytesIO(datos), header=True, all_varchar=True, delimiter=sep, quotechar='"', escapechar='"')
-        src = nuevo_nombre("csv")
-        rel.create_view(src)
-        try:
-            return _crear_desde(con, q(src), rel.columns, alias)
+            ej(lector, "SET temp_directory = ''")
+            if ruta:
+                origen = _csv_sql(ruta, sep, "utf-8")
+                try:
+                    lector.execute(f"SELECT count(*) FROM {origen}").fetchall()     # falla aquí si no es UTF-8
+                except Exception as e:
+                    if "unicode" not in str(e).lower():
+                        raise
+                    origen = _csv_sql(ruta, sep, "latin-1")
+            else:
+                try:
+                    contenido.decode("utf-8")
+                    datos = contenido
+                except UnicodeDecodeError:
+                    datos = contenido.decode("cp1252", errors="replace").encode("utf-8")
+                rel = lector.read_csv(_io.BytesIO(datos), header=True, all_varchar=True, delimiter=sep, quotechar='"', escapechar='"')
+                rel.create_view("archivo_subido")
+                origen = "archivo_subido"
+            columnas = [d[0] for d in lector.execute(f"SELECT * FROM {origen} LIMIT 0").description]
+            return _crear_desde(con, origen, columnas, alias, lector=lector)
         finally:
-            ej(con, f"DROP VIEW IF EXISTS {q(src)}")
+            lector.close()
     if ruta:
         with open(ruta, "rb") as f:
             contenido = f.read()
