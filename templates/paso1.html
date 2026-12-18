@@ -3,8 +3,7 @@
 <form method="post" action="{{ url_for('alias_columnas') }}" class="row ayuda">
   <input type="hidden" name="accion" value="asignar"><input type="hidden" name="falta" value="{{ falta }}">
   <span>Falta <b>{{ falta }}</b>. ¿Cuál columna de su archivo es?</span>
-  <select name="columna" aria-label="Columna de su archivo para {{ falta }}">{% for o in opciones %}<option>{{ o }}
-    </option>{% endfor %}</select>
+  <select name="columna" aria-label="Columna de su archivo para {{ falta }}">{% for o in opciones %}<option>{{ o }}</option>{% endfor %}</select>
   <button class="mini" type="submit" {{ '' if opciones else 'disabled' }}>Usar esta columna</button>
 </form>{% endmacro %}
 {% block contenido %}
@@ -61,8 +60,7 @@
     </div>
   </form>
   {% else %}
-  <p class="muted">Servidor <b>{{ s.sql.servidor }}</b> · Base de datos <b>{{ s.sql.base }}</b> · {{ ('usuario de SQL '
-    ~ s.sql.usuario) if s.sql.usuario else 'su usuario de Windows' }}. Seleccione manualmente dos tablas diferentes del
+  <p class="muted">Servidor <b>{{ s.sql.servidor }}</b> · Base de datos <b>{{ s.sql.base }}</b> · {{ ('usuario de SQL ' ~ s.sql.usuario) if s.sql.usuario else 'su usuario de Windows' }}. Seleccione manualmente dos tablas diferentes del
     mes; se muestra el esquema y el nombre completo.</p>
   <form method="post" action="{{ url_for('sql_accion') }}">
     <input type="hidden" name="accion" value="leer">
@@ -166,15 +164,13 @@
   {% else %}
   <p class="muted">Marque los estados de la base nacional que se consideran vigentes. Esto cambia con los estados nuevos
     del nivel nacional, así que se confirma con el área antes de usar los resultados.</p>
-  <div class="estados">{% for e, n_, marcado in estados %}<label><input type="checkbox" name="estado" value="{{ e }}"
-        {{ 'checked' if marcado }}> {{ e }} <span class="muted">({{ fmt(n_) }})</span></label>{% endfor %}</div>
+  <div class="estados">{% for e, n_, marcado in estados %}<label><input type="checkbox" name="estado" value="{{ e }}" {{ 'checked' if marcado }}> {{ e }} <span class="muted">({{ fmt(n_) }})</span></label>{% endfor %}</div>
   {% endif %}
   <h3>Departamentos donde opera Coosalud</h3>
   <div class="row"><input type="text" name="deps" value="{{ s.deps }}" size="16" aria-label="Departamentos"><span
       class="muted">Códigos separados por coma. Se incluyen también los afiliados con portabilidad hacia estos
       departamentos.</span></div>
-  <div class="row" style="margin-top:20px"><button class="btn" type="submit" {{ '' if listo else 'disabled' }}>Continuar
-      al cruce</button></div>
+  <div class="row" style="margin-top:20px"><button class="btn" type="submit" {{ '' if listo else 'disabled' }}>Continuar al cruce</button></div>
 </form>
 {% endif %}
 {% endblock %}

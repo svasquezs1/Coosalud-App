@@ -3,11 +3,8 @@
 <p class="lead">Resultado del ciclo completo. Los archivos se generan al momento, se envían a su navegador y no se
   guardan en el servidor.</p>
 {% set a = s.r2 %}{% set b = s.r3 %}{% set c = s.r4 %}
-<div class="kpis">{{ kpi(a.total,'filas recibidas del nivel nacional') }}{{ kpi(c.final_n,'afiliados en la base
-  final','ok') }}{{ kpi(a.no_cruzan|length,'vigentes que no cruzan con BDUA','bad' if a.no_cruzan|length else 'ok') }}{{
-  kpi(b.por_corregir|length,'IPS por corregir','bad' if b.por_corregir|length else 'ok') }}{{ kpi(b.sin_regla_total,'en
-  municipios sin regla','warn') }}{{ kpi(c.docs|length,'documentos por revisar','warn') }}{{ kpi(c.cat.ninguno,'sin
-  contacto válido') }}</div>
+<div class="kpis">{{ kpi(a.total,'filas recibidas del nivel nacional') }}{{ kpi(c.final_n,'afiliados en la base final','ok') }}{{ kpi(a.no_cruzan|length,'vigentes que no cruzan con BDUA','bad' if a.no_cruzan|length else 'ok') }}{{
+  kpi(b.por_corregir|length,'IPS por corregir','bad' if b.por_corregir|length else 'ok') }}{{ kpi(b.sin_regla_total,'en municipios sin regla','warn') }}{{ kpi(c.docs|length,'documentos por revisar','warn') }}{{ kpi(c.cat.ninguno,'sin contacto válido') }}</div>
 <h3>Afiliados por IPS (10 con más afiliados)</h3>
 <div class="bars">{% for k, n_ in top %}<div class="b"><span>{{ k }}</span>
     <div class="track">

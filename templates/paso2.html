@@ -6,8 +6,7 @@
   <h3 style="margin-top:0">¿Con qué se cruza?</h3>
   <p class="muted" style="margin-top:0">Marque una, dos o las tres. Con varias, un afiliado cruza si coincide por
     <b>cualquiera</b> de las marcadas.</p>
-  {% for k, nombre in llaves.items() %}<label class="row"><input type="checkbox" name="llave" value="{{ k }}"
-      {{ 'checked' if k in s.llaves }}> {{ nombre }}</label>{% endfor %}
+  {% for k, nombre in llaves.items() %}<label class="row"><input type="checkbox" name="llave" value="{{ k }}" {{ 'checked' if k in s.llaves }}> {{ nombre }}</label>{% endfor %}
   <p class="muted">Por defecto se cruza por tipo y número, para evitar coincidencias falsas entre tipos de documento
     distintos; «solo el número» encuentra más coincidencias pero puede unir a dos personas con documentos de distinto
     tipo. Con AFL_ID_BDUA, la columna debe estar en la base nacional y en todas las tablas BDUA{% if llave_falta %}
@@ -21,8 +20,7 @@
   kpi(r.no_vigentes,'con otro estado') }}{{ kpi(r.fuera,'vigentes fuera de los departamentos') }}{{
   kpi(r.duplicados,'repetidos descartados') }}{{ kpi(r.base_n,'afiliados en la base depurada','ok') }}</div>
 <h3>Vigentes contra las tablas BDUA</h3>
-<div class="kpis">{{ kpi(r.cruzan,'cruzan (' ~ pct(r.cruzan, r.base_n) ~ ')','ok') }}{{ kpi(r.no_cruzan|length,'no
-  cruzan (' ~ pct(r.no_cruzan|length, r.base_n) ~ ')','bad' if r.no_cruzan|length else 'ok') }}{{
+<div class="kpis">{{ kpi(r.cruzan,'cruzan (' ~ pct(r.cruzan, r.base_n) ~ ')','ok') }}{{ kpi(r.no_cruzan|length,'no cruzan (' ~ pct(r.no_cruzan|length, r.base_n) ~ ')','bad' if r.no_cruzan|length else 'ok') }}{{
   kpi(r.bdua_total,'filas BDUA cargadas') }}</div>
 <p class="muted">Cruzado por: {% for k in r.llaves %}{{ llaves[k] }}{{ '; ' if not loop.last }}{% endfor %}.</p>
 {% if r.llaves|length > 1 %}<div class="chips">{% for k in r.llaves %}<span class="chip">Coinciden por {{
@@ -35,8 +33,7 @@
 <p class="muted">Son los casos para revisar a mano: hoy se encuentran con consultas y macros.</p>
 {{ tabla(tabla_no_cruzan) }}
 <h3>Con otro estado en la base nacional, ¿qué dice BDUA?</h3>
-<div class="kpis">{{ kpi(r.nv_encontrados,'aparecen en alguna tabla BDUA (' ~ pct(r.nv_encontrados, r.no_vigentes) ~
-  ')','warn') }}{{ kpi(r.no_vigentes - r.nv_encontrados,'no aparecen en BDUA') }}</div>
+<div class="kpis">{{ kpi(r.nv_encontrados,'aparecen en alguna tabla BDUA (' ~ pct(r.nv_encontrados, r.no_vigentes) ~ ')','warn') }}{{ kpi(r.no_vigentes - r.nv_encontrados,'no aparecen en BDUA') }}</div>
 {% if r.nv_por_tabla %}<div class="chips">{{ chips(r.nv_por_tabla) }}</div>
 <div class="chips">{{ chips(r.nv_por_estado) }}</div>{% endif %}
 {{ tabla(tabla_nv) }}
