@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 
 import pandas as pd
 
-from .lectura import preparar_tabla
+from .lectura import nombres_efectivos, preparar_tabla
 
 PARTE = re.compile(r"^[A-Za-z0-9_]+$")
 SUFIJO_FECHA = re.compile(r"_(\d{2})(\d{2})(\d{4})$")      # BD_SINERGIA_09102026 (ddmmaaaa)
@@ -143,17 +143,44 @@ ORDER BY t.create_date, s.name, t.name"""
     return [f"{r[0]}.{r[1]}" for r in filas]
 
 
-def leer_tabla_sql(conn, ref: str, alias: list[dict] | None = None, trozo: int = 50_000) -> tuple[pd.DataFrame, list[str]]:
-    """SELECT * de una tabla, por trozos, dejado en la misma forma que un archivo cargado."""
+def _corchetes(nombre: str) -> str:
+    return "[" + str(nombre).replace("]", "]]") + "]"
+
+
+def columnas_a_leer(originales: list[str], alias: list[dict] | None, necesarias) -> list[str] | None:
+    """Columnas del origen (nombre en SQL Server) que hacen falta, o None para leerlas todas.
+    Solo se recorta si TODAS las necesarias obligatorias aparecen (con los alias de hoy): si falta alguna, se lee
+    todo para que la persona pueda elegir en pantalla qué columna es (paso 1, «Falta X»)."""
+    obligatorias, opcionales = necesarias
+    efectivos = [e.upper() for e in nombres_efectivos(originales, alias or [])]
+    if any(c not in efectivos for c in obligatorias):
+        return None
+    quiero = set(obligatorias) | set(opcionales)
+    return [o for o, e in zip(originales, efectivos) if e in quiero]
+
+
+def leer_tabla_sql(conn, ref: str, alias: list[dict] | None = None, trozo: int = 50_000,
+                   necesarias: tuple[list[str], list[str]] | None = None) -> tuple[pd.DataFrame, list[str]]:
+    """SELECT de una tabla, por trozos, dejado en la misma forma que un archivo cargado.
+    Con ``necesarias`` = (obligatorias, opcionales) se piden solo esas columnas (las tablas BDUA traen muchas más
+    columnas de las 3 o 4 que usa el cruce, y traerlas todas es lo que más tarda)."""
     try:
-        cur = conn.cursor(); cur.execute(f"SELECT * FROM {ref}")
+        cur = conn.cursor()
+        seleccion = "*"
+        if necesarias:
+            cur.execute(f"SELECT * FROM {ref} WHERE 1 = 0")          # solo los nombres de las columnas
+            cols = columnas_a_leer([d[0] for d in cur.description], alias, necesarias)
+            if cols:
+                seleccion = ", ".join(_corchetes(c) for c in cols)
+            cur = conn.cursor()
+        cur.execute(f"SELECT {seleccion} FROM {ref}")
         columnas = [d[0] for d in cur.description]
         partes = []
         while True:
             filas = cur.fetchmany(trozo)
             if not filas:
                 break
-            partes.append(pd.DataFrame([tuple(f) for f in filas], columns=columnas))
+            partes.append(pd.DataFrame.from_records([tuple(f) for f in filas], columns=columnas))
     except ErrorSQL:
         raise
     except Exception as e:

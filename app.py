@@ -261,7 +261,8 @@ def sql_accion():
             conn = S.abrir(c)
             try:
                 nac, orig = S.leer_tabla_sql(conn, S.referencia(c.base, tn), s.alias)
-                bdua = {t.partition(".")[2]: S.leer_tabla_sql(conn, S.referencia(c.base, t), s.alias) for t in tb}
+                bdua = {t.partition(".")[2]: S.leer_tabla_sql(conn, S.referencia(c.base, t), s.alias,
+                                                                     necesarias=(C.REQ_BDUA, [C.COLUMNA_AFL])) for t in tb}
             finally:
                 conn.close()
             s.nac, s.nac_orig, s.nac_nombre, s.estados = nac, orig, f"{tn.partition('.')[2]} (SQL Server)", None

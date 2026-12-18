@@ -175,7 +175,9 @@ def test_leer_desde_sql_server_da_el_mismo_resultado_que_los_archivos(cli, m):
     sesion = next(s for s in m.almacen._d.values() if s.nac_nombre == "BD_SINERGIA_09102026 (SQL Server)")
     esperado, _ = leer_tabla("AFI_BDUA_DEMO.xlsx", (D / "AFI_BDUA_DEMO.xlsx").read_bytes(), sesion.alias)
     assert list(sesion.bdua) == ["AFI_BDUA_2026_08"]
-    pd.testing.assert_frame_equal(sesion.bdua["AFI_BDUA_2026_08"], esperado)
+    leida = sesion.bdua["AFI_BDUA_2026_08"]                 # solo las columnas que usa el cruce
+    assert set(leida.columns) >= {"TIPO_IDENTIFICACION", "NUMERO_IDENTIFICACION", "ESTADO"}
+    pd.testing.assert_frame_equal(leida, esperado[list(leida.columns)])
     cli.post("/paso/1/continuar", data={"estado": EST, "deps": "05,17,27"})
     h = cli.post("/paso/2/ejecutar", data={"llave": "tipo_numero"}, follow_redirects=True).get_data(as_text=True)
     assert "Cruce" in h and "No se pudo" not in h
@@ -265,8 +267,8 @@ def test_listar_tablas_usa_catalogo_sin_filtros():
 
 def test_sql_nacional_sin_estado_muestra_columnas_faltantes(cli, monkeypatch):
     leer = S.leer_tabla_sql
-    def sin_estado(conn, ref, alias=None):
-        tabla, originales = leer(conn, ref, alias)
+    def sin_estado(conn, ref, alias=None, **kw):
+        tabla, originales = leer(conn, ref, alias, **kw)
         if "BD_SINERGIA" in ref:
             tabla = tabla.drop(columns=["ESTADO"])
             originales = [c for c in originales if c.upper() != "ESTADO"]
@@ -277,3 +279,26 @@ def test_sql_nacional_sin_estado_muestra_columnas_faltantes(cli, monkeypatch):
     assert respuesta.status_code == 200
     assert "Faltan columnas: ESTADO" in respuesta.get_data(as_text=True)
     assert cli.get("/paso/1").status_code == 200
+
+
+def test_sql_bdua_lee_solo_las_columnas_necesarias():
+    falsa = FalsaSQL()
+    pedidas = []
+    class Espia:
+        def cursor(self):
+            c = falsa.cursor(); ejecutar = c.execute
+            def execute(sql, params=()):
+                pedidas.append(sql); return ejecutar(sql, params)
+            c.execute = execute; return c
+    ref = S.referencia("BDUA", "dbo.AFI_BDUA_2026_08")
+    completa, _ = S.leer_tabla_sql(falsa, ref)
+    tabla, originales = S.leer_tabla_sql(Espia(), ref, necesarias=(["TIPO_IDENTIFICACION", "NUMERO_IDENTIFICACION", "ESTADO"], ["AFL_ID_BDUA"]))
+    assert "SELECT *" not in pedidas[-1] and "[ESTADO]" in pedidas[-1]
+    assert set(tabla.columns) <= {"TIPO_IDENTIFICACION", "NUMERO_IDENTIFICACION", "ESTADO", "AFL_ID_BDUA"}
+    assert tabla.equals(completa[list(tabla.columns)])
+
+
+def test_sql_bdua_sin_columna_obligatoria_lee_todo():
+    """Si falta ESTADO (o se llama distinto), se traen todas las columnas para poder elegirla en pantalla."""
+    assert S.columnas_a_leer(["TIPO_IDENTIFICACION", "NUMERO_IDENTIFICACION", "EST"], [], (["ESTADO"], [])) is None
+    assert S.columnas_a_leer(["X", "EST"], [{"origen": "EST", "destino": "ESTADO"}], (["ESTADO"], [])) == ["EST"]
