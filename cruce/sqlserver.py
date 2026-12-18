@@ -48,7 +48,7 @@ def _valor(v: str) -> str:
 
 def cadena(c: Conexion) -> str:
     if not c.servidor.strip():
-        raise ErrorSQL("Falta el nombre del servidor.")
+        raise ErrorSQL("Falta el nombre del servidor.") from None
     partes = [f"DRIVER={_valor(c.driver)}", f"SERVER={_valor(c.servidor.strip())}", f"DATABASE={_valor(c.base)}"]
     if c.usuario.strip():
         partes += [f"UID={_valor(c.usuario.strip())}", f"PWD={_valor(c.clave)}"]
@@ -75,7 +75,7 @@ def abrir(c: Conexion):
     try:
         import pyodbc
     except Exception:
-        raise ErrorSQL("Falta instalar pyodbc y el controlador ODBC de SQL Server en este equipo (ver «Lectura desde SQL Server» en el README).")
+        raise ErrorSQL("Falta instalar pyodbc y el controlador ODBC de SQL Server en este equipo (ver «Lectura desde SQL Server» en el README).") from None
     texto = cadena(c)
     try:
         return pyodbc.connect(texto, timeout=c.segundos, autocommit=True)
@@ -85,12 +85,12 @@ def abrir(c: Conexion):
             ayuda = "Se usó su usuario de Windows: confirme con TI que tiene permiso de lectura."
         else:
             ayuda = "Revise el usuario y la clave."
-        raise ErrorSQL(f"No se pudo conectar a SQL Server. {ayuda} Detalle técnico: {detalle[:300]}")
+        raise ErrorSQL(f"No se pudo conectar a SQL Server. {ayuda} Detalle técnico: {detalle[:300]}") from None
 
 
 def parte(nombre: str) -> str:
     if not PARTE.match(nombre or ""):
-        raise ErrorSQL(f"Nombre no válido: «{nombre}». Solo letras, números y guion bajo.")
+        raise ErrorSQL(f"Nombre no válido: «{nombre}». Solo letras, números y guion bajo.") from None
     return f"[{nombre}]"
 
 
@@ -139,7 +139,7 @@ ORDER BY t.create_date, s.name, t.name"""
         cur = conn.cursor(); cur.execute(sql)
         filas = cur.fetchall()
     except Exception as e:
-        raise ErrorSQL(f"No se pudieron listar las tablas de {base}: {str(e)[:300]}")
+        raise ErrorSQL(f"No se pudieron listar las tablas de {base}: {str(e)[:300]}") from None
     return [f"{r[0]}.{r[1]}" for r in filas]
 
 
@@ -184,7 +184,7 @@ def leer_tabla_sql(conn, ref: str, alias: list[dict] | None = None, trozo: int =
     except ErrorSQL:
         raise
     except Exception as e:
-        raise ErrorSQL(f"No se pudo leer {ref}: {str(e)[:300]}")
+        raise ErrorSQL(f"No se pudo leer {ref}: {str(e)[:300]}") from None
     df = pd.concat(partes, ignore_index=True) if partes else pd.DataFrame(columns=columnas)
     return preparar_tabla(df, alias)
 
@@ -227,7 +227,7 @@ def cargar_tabla_sql(conn, ref: str, con_duckdb, alias: list[dict] | None = None
     except ErrorSQL:
         raise
     except Exception as e:
-        raise ErrorSQL(f"No se pudo leer {ref}: {str(e)[:300]}")
+        raise ErrorSQL(f"No se pudo leer {ref}: {str(e)[:300]}") from None
     origen = f"(SELECT {', '.join(f'c{i} AS {q(c)}' for i, c in enumerate(columnas))} FROM {q(staging)})"
     try:
         return _crear_desde(con_duckdb, origen, columnas, alias)

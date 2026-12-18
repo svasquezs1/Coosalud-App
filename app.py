@@ -20,7 +20,8 @@ from cruce import municipios as M
 from cruce import sqlserver as S
 from cruce.acceso import Acceso, usuario_del_equipo, usuario_remoto
 from cruce.lectura import cargar_archivo, clave_columna, columnas_faltantes, leer_tabla, nombres_efectivos, renombrar
-from cruce.motor import Tabla, q, t as _txt
+from cruce.motor import Tabla, t as _txt
+from cruce import sesion as sesion_mod
 from cruce.sesion import Almacen, Sesion
 
 
@@ -101,7 +102,9 @@ def soltar(_exc=None):
 @app.after_request
 def despues(resp):
     if hasattr(g, "sid"):
-        resp.set_cookie("sid", g.sid, httponly=True, samesite="Strict", secure=request.is_secure)
+        # En el navegador la cookie dura lo mismo que los datos (72 h sin uso); en escritorio, lo que dure la ventana.
+        duracion = sesion_mod.INACTIVIDAD_SEGUNDOS or None
+        resp.set_cookie("sid", g.sid, max_age=duracion, httponly=True, samesite="Strict", secure=request.is_secure)
     resp.headers["Cache-Control"] = "no-store"
     resp.headers["Content-Security-Policy"] = ("default-src 'none'; style-src 'self'; style-src-attr 'unsafe-inline'; "
                                                "img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
@@ -151,6 +154,17 @@ def _pop_mensaje():
 
 def avisar(tipo: str, texto: str) -> None:
     g.s._mensaje = (tipo, texto)
+
+
+def _volver(defecto: str) -> str:
+    """Vuelve a la página de donde vino la persona, pero solo si es de esta misma aplicación (si no, cualquiera
+    podría usar la aplicación para redirigir a un sitio externo)."""
+    from urllib.parse import urlsplit
+    ref = request.referrer or ""
+    partes = urlsplit(ref)
+    if ref and partes.netloc == request.host and partes.path.startswith("/"):
+        return partes.path + (f"?{partes.query}" if partes.query else "") + (f"#{partes.fragment}" if partes.fragment else "")
+    return defecto
 
 
 def requiere_paso(n: int):
@@ -626,7 +640,7 @@ def _entregar(tabla, formato: str, nombre: str) -> Response:
         if ruta:
             a_archivo(tabla, ruta, formato)
             avisar("ok", f"Archivo guardado: {ruta}")
-        return redirect(request.referrer or url_for("paso", n=5))
+        return redirect(_volver(url_for("paso", n=5)))
     datos, mime = a_bytes(tabla, formato)
     return _descarga(datos, mime, nombre)
 
@@ -698,7 +712,7 @@ def descargar_zip():
             with open(ruta, "wb") as f:
                 escribir(f)
             avisar("ok", f"Archivo guardado: {ruta}")
-        return redirect(request.referrer or url_for("paso", n=5))
+        return redirect(_volver(url_for("paso", n=5)))
     buf = io.BytesIO()
     escribir(buf)
     return _descarga(buf.getvalue(), "application/zip", nombre)
@@ -762,13 +776,13 @@ def _aviso_sin_memoria():
     """En vez de un error 500: se explica qué hacer (la aplicación de escritorio ya trae el apoyo en disco activado)."""
     avisar("err", "El equipo se quedó sin memoria para este paso. Cierre otros programas y vuelva a intentarlo. "
                   "Si persiste, abra la aplicación de escritorio (usa apoyo en disco) o defina CRUCE_CARPETA_TRABAJO.")
-    return redirect(request.referrer or url_for("paso", n=1))
+    return redirect(_volver(url_for("paso", n=1)))
 
 
 @app.post("/mascara")
 def alternar_mascara():
     g.s.ocultar_docs = not g.s.ocultar_docs
-    return redirect(request.referrer or url_for("inicio"))
+    return redirect(_volver(url_for("inicio")))
 
 @app.post("/limpiar")
 def limpiar():

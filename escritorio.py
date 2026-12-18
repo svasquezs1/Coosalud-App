@@ -142,11 +142,7 @@ def main() -> None:
 
 def _cerrar_todo(aplicacion, motor) -> None:
     """Cierra las bases de las sesiones y borra la carpeta de trabajo (en Windows un archivo abierto no se puede borrar)."""
-    for sid in list(aplicacion.almacen._d):
-        try:
-            aplicacion.almacen.borrar(sid)
-        except Exception:
-            pass
+    aplicacion.almacen.borrar_todas()
     motor.limpiar_carpeta_trabajo()
 
 

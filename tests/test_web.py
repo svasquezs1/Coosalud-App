@@ -204,7 +204,7 @@ def test_llave_afl_id_bdua_avisa_si_falta_y_cruza_igual_si_esta(cli):
 
 
 def test_llave_vacia_no_cruza_con_otra_vacia():
-    from cruce import proceso as P, config as C
+    from cruce import proceso as P
     nac = pd.DataFrame({"TIPO_IDENTIFICACION": ["CC", "CC"], "NUMERO_IDENTIFICACION": ["1", "2"], "ESTADO": ["VIGENTE"] * 2,
                         "DEPARTAMENTO": ["05"] * 2, "PORTABILIDAD": ["NO"] * 2, "DEPARTAMENTO_PORTABILIDAD": ["05"] * 2,
                         "CIUDAD_PORTABILIDAD": ["001"] * 2, "REGIMEN": ["SUBSIDIADO"] * 2, "IPS_ASIGNADA": ["x"] * 2,
@@ -285,3 +285,15 @@ def test_falta_estado_permite_asignarlo_sin_error_500(cli):
     assert 'name="estado"' in h and "Falta la columna ESTADO" not in h
     respuesta = cli.post("/paso/1/continuar", data={"estado": EST, "deps": "05"}, follow_redirects=True)
     assert respuesta.request.path == "/paso/2"
+
+
+def test_no_redirige_a_sitios_externos(cli):
+    r = cli.post("/mascara", headers={"Referer": "https://sitio-malicioso.example/robar"})
+    assert r.status_code == 302 and "sitio-malicioso" not in r.headers["Location"]
+    r = cli.post("/mascara", headers={"Referer": "http://localhost/paso/1#alias"})
+    assert r.headers["Location"].endswith("/paso/1#alias")
+
+
+def test_nombres_de_archivo_no_salen_de_su_carpeta():
+    from cruce.municipios import limpiar_nombre
+    assert limpiar_nombre("..") == "_" and limpiar_nombre("../../x") == "x" and limpiar_nombre(" BD  SUBSIDIADO. ") == "BD SUBSIDIADO"

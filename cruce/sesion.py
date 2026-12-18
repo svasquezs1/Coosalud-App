@@ -1,25 +1,40 @@
-"""Estado de trabajo de cada persona, guardado SOLO en la memoria del proceso.
-Los datos viven en una base DuckDB en memoria, propia de cada sesión (no es un archivo): al cerrar la aplicación,
-pulsar «Limpiar» o pasar el tiempo de inactividad, todo desaparece."""
+"""Estado de trabajo de cada persona.
+
+Los datos de cada sesión viven en su propia base DuckDB (ver cruce/motor.py): en memoria o, en la aplicación de
+escritorio, con apoyo en una carpeta de trabajo privada. Desaparecen cuando:
+- se pulsa «Limpiar todos los datos»,
+- se cierra la aplicación (escritorio: es la ÚNICA forma; no hay vencimiento por tiempo), o
+- en el navegador, pasan ``INACTIVIDAD_SEGUNDOS`` sin usarla (72 horas por defecto, CRUCE_INACTIVIDAD_HORAS).
+  Un hilo revisa cada pocos minutos, así que se borra aunque nadie vuelva a abrir la página."""
 from __future__ import annotations
+import os
 import secrets
 import threading
 import time
 from dataclasses import dataclass, field
 from typing import Optional
-import pandas as pd
 
 from . import config as C
 from . import motor
 
-INACTIVIDAD_SEGUNDOS = 30 * 60          # la aplicación de escritorio lo desactiva (0 = nunca vence)
+
+def _horas_de_entorno(nombre: str, por_defecto: float) -> float:
+    try:
+        return float(os.environ.get(nombre, "").strip() or por_defecto)
+    except ValueError:
+        return por_defecto
+
+
+# Navegador: 72 horas sin uso. La aplicación de escritorio lo pone en 0 (= nunca vence; se borra al cerrar).
+INACTIVIDAD_SEGUNDOS = int(_horas_de_entorno("CRUCE_INACTIVIDAD_HORAS", 72) * 3600)
+REVISION_SEGUNDOS = 5 * 60              # cada cuánto el hilo de limpieza busca sesiones vencidas
 
 
 @dataclass
 class Sesion:
     paso_max: int = 1
     ocultar_docs: bool = True
-    nac: Optional[object] = None                      # Tabla de DuckDB (cruce.motor.Tabla)
+    nac: Optional[motor.Tabla] = None                 # base del nivel nacional
     nac_nombre: str = ""
     nac_orig: list = field(default_factory=list)      # encabezados tal como vienen en el archivo
     nac_headers: list = field(default_factory=list)   # encabezados ya con los alias aplicados
@@ -83,24 +98,66 @@ class Sesion:
 
 
 class Almacen:
-    def __init__(self) -> None:
+    """Sesiones abiertas, por identificador (cookie «sid»). Seguro para varios hilos."""
+
+    def __init__(self, limpieza_automatica: bool = True) -> None:
         self._d: dict[str, Sesion] = {}
         self._lock = threading.Lock()
+        if limpieza_automatica:
+            threading.Thread(target=self._limpiar_siempre, name="limpieza-sesiones", daemon=True).start()
+
+    def _vencidas(self, ahora: float) -> list[str]:
+        if not INACTIVIDAD_SEGUNDOS:
+            return []
+        return [k for k, s in self._d.items() if ahora - s.ultimo > INACTIVIDAD_SEGUNDOS]
+
+    def limpiar_vencidas(self) -> int:
+        """Cierra y borra las sesiones sin uso por más de INACTIVIDAD_SEGUNDOS. Una sesión que está atendiendo una
+        petición en este momento no se toca (se revisa en la siguiente vuelta)."""
+        ahora, borradas = time.time(), 0
+        with self._lock:
+            for k in self._vencidas(ahora):
+                s = self._d[k]
+                if s.candado.acquire(blocking=False):
+                    try:
+                        del self._d[k]
+                        s.cerrar()
+                        borradas += 1
+                    finally:
+                        s.candado.release()
+        return borradas
+
+    def _limpiar_siempre(self) -> None:
+        while True:
+            time.sleep(REVISION_SEGUNDOS)
+            try:
+                self.limpiar_vencidas()
+            except Exception:       # el hilo de limpieza nunca debe morir
+                pass
 
     def obtener(self, sid: Optional[str]) -> tuple[str, Sesion]:
-        ahora = time.time()
+        """Sesión de la cookie, o una nueva si no existe o venció."""
+        self.limpiar_vencidas()
         with self._lock:
-            for k in [k for k, s in self._d.items() if INACTIVIDAD_SEGUNDOS and ahora - s.ultimo > INACTIVIDAD_SEGUNDOS]:
-                self._d.pop(k).cerrar()
             if not sid or sid not in self._d:
                 sid = secrets.token_urlsafe(24)
                 self._d[sid] = Sesion()
             s = self._d[sid]
-            s.ultimo = ahora
+            s.ultimo = time.time()
             return sid, s
 
     def borrar(self, sid: str) -> None:
         with self._lock:
             s = self._d.pop(sid, None)
-            if s is not None:
+        if s is not None:
+            s.cerrar()
+
+    def borrar_todas(self) -> None:
+        """Al cerrar la aplicación: cierra todas las bases (en Windows, un archivo abierto no se puede borrar)."""
+        with self._lock:
+            sesiones, self._d = list(self._d.values()), {}
+        for s in sesiones:
+            try:
                 s.cerrar()
+            except Exception:
+                pass
