@@ -743,6 +743,28 @@ def prestadores_accion():
 
 
 # ------------------------------------------------------------------ varios
+@app.errorhandler(MemoryError)
+def sin_memoria(e):
+    return _aviso_sin_memoria()
+
+
+try:
+    import duckdb as _duckdb
+
+    @app.errorhandler(_duckdb.OutOfMemoryException)
+    def sin_memoria_duckdb(e):
+        return _aviso_sin_memoria()
+except ImportError:  # pragma: no cover
+    pass
+
+
+def _aviso_sin_memoria():
+    """En vez de un error 500: se explica qué hacer (la aplicación de escritorio ya trae el apoyo en disco activado)."""
+    avisar("err", "El equipo se quedó sin memoria para este paso. Cierre otros programas y vuelva a intentarlo. "
+                  "Si persiste, abra la aplicación de escritorio (usa apoyo en disco) o defina CRUCE_CARPETA_TRABAJO.")
+    return redirect(request.referrer or url_for("paso", n=1))
+
+
 @app.post("/mascara")
 def alternar_mascara():
     g.s.ocultar_docs = not g.s.ocultar_docs

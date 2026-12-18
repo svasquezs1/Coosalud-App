@@ -77,7 +77,7 @@ class Sesion:
     def cerrar(self) -> None:
         if self._con is not None:
             try:
-                self._con.close()
+                motor.cerrar(self._con)
             finally:
                 self._con = None
 

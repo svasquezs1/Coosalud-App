@@ -330,14 +330,35 @@ Después: invitar a los compañeros (*Settings → Collaborators*) y a las profe
 | Documentos y contactos | 5 s |
 | Exportar la base final (7 millones de filas, CSV de 3,6 GB) | 13 s |
 
-La RAM máxima fue de **4,4 GB**; se recomienda un equipo con 16 GB. Para millones de filas, **use CSV**, que sale en segundos. Excel escribe unas 6.000 filas por segundo y, pasadas 1.048.576 filas, sigue en las hojas «Datos 2», «Datos 3»… La pantalla del paso 5 propone CSV automáticamente cuando hay más de 200.000 afiliados.
+La RAM máxima fue de **4,4 GB** (todo en memoria).
 
-**Privacidad:** DuckDB no usa archivos temporales: si falta memoria, la operación falla con un mensaje. Con `CRUCE_TEMP_DIR=<carpeta>` se le permite apoyarse en disco. Al exportar CSV o Excel grandes se escriben partes de apoyo **junto al archivo de destino** y se borran al terminar. La ventana usa modo privado (sin caché) y el servidor interno solo atiende a la ventana: escucha en 127.0.0.1, en un puerto al azar, y pide una llave de un solo uso. Al cerrar la ventana, todo desaparece.
+**Equipos de 8 GB y hasta 20 millones de afiliados.** La aplicación de escritorio limita la memoria de DuckDB a ~25 % de la RAM del equipo (entre 1,5 y 8 GB) y, cuando no alcanza, se apoya en una **carpeta de trabajo privada del usuario**:
+- Windows: `%LOCALAPPDATA%\CruceCoosalud\trabajo`
+- Mac: `~/Library/Caches/CruceCoosalud/trabajo`
+- Linux: `~/.cache/CruceCoosalud/trabajo`
+
+Esa carpeta se borra al cerrar la aplicación, y también al abrirla si quedó algo de un apagado forzado. Medido con **20 millones** de filas × 37 columnas (CSV de 9,9 GB) y la memoria de DuckDB limitada a 2 GB, como en un equipo de 8 GB:
+
+| Paso | Tiempo |
+|---|---|
+| Leer la base nacional | 1 min 51 s |
+| Leer 4 tablas BDUA (18,8 millones de filas) | 5 s |
+| Cruce con BDUA | 47 s |
+| IPS, documentos y contactos | 12 s |
+| Agrupar por municipio y prestador | 22 s |
+| Exportar la base final (14 millones de filas, CSV de 6,9 GB) | 33 s |
+| **Total** | **≈ 4 minutos** |
+
+La RAM del proceso llegó como máximo a **3 GB**. La carpeta de trabajo llegó a **4,3 GB**, menos de la mitad del CSV de entrada. Con `CRUCE_SOLO_MEMORIA=1` no se escribe nada en disco, pero se necesita mucha más RAM. Para millones de filas, **use CSV**, que sale en segundos. Excel escribe unas 6.000 filas por segundo y, pasadas 1.048.576 filas, sigue en las hojas «Datos 2», «Datos 3»… La pantalla del paso 5 propone CSV automáticamente cuando hay más de 200.000 afiliados.
+
+**Privacidad:** en modo navegador DuckDB trabaja solo en memoria: si falta memoria, la operación falla con un mensaje. La aplicación de escritorio usa la carpeta de trabajo privada que se explicó arriba y la borra al cerrar. Al exportar CSV o Excel grandes se escriben partes de apoyo **junto al archivo de destino** y se borran al terminar. La ventana usa modo privado (sin caché) y el servidor interno solo atiende a la ventana: escucha en 127.0.0.1, en un puerto al azar, y pide una llave de un solo uso. Al cerrar la ventana, todo desaparece.
 
 | Variable | Uso |
 |---|---|
-| `CRUCE_MEMORIA` | Límite de RAM para DuckDB, p. ej. `12GB` (por defecto ~80 % de la RAM) |
-| `CRUCE_TEMP_DIR` | Carpeta en la que DuckDB puede apoyarse si falta RAM (por defecto ninguna) |
+| `CRUCE_MEMORIA` | Límite de RAM para DuckDB, p. ej. `4GB` (escritorio: ~25 % de la RAM; navegador: ~80 %) |
+| `CRUCE_CARPETA_TRABAJO` | Carpeta de apoyo en disco (escritorio: la carpeta privada indicada arriba; navegador: ninguna) |
+| `CRUCE_SOLO_MEMORIA` | `1` = la aplicación de escritorio no usa disco |
+| `CRUCE_HILOS` | Núcleos que usa DuckDB (menos = menos memoria a la vez) |
 | `CRUCE_MAX_SUBIDA_GB` | Tamaño máximo de un archivo subido en modo navegador (por defecto 4) |
 
 **Armar el ejecutable** (carpeta `dist/CruceCoosalud/` con `CruceCoosalud.exe`):

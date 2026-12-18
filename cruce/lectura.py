@@ -227,6 +227,7 @@ def cargar_archivo(con, nombre: str, contenido: bytes | None = None, ruta: str |
         lector = duckdb.connect(":memory:")
         try:
             ej(lector, "SET temp_directory = ''")
+            ej(lector, "SET memory_limit = '1GB'")      # solo lee y entrega por partes: no necesita más
             if ruta:
                 origen = _csv_sql(ruta, sep, "utf-8")
                 try:
