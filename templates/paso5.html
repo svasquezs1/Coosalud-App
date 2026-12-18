@@ -14,9 +14,10 @@
 <form method="get" action="{{ url_for('descargar') }}">
   <div class="row" style="margin-top:14px"><label class="row">Formato de descarga
       <select name="formato">
-        <option value="xlsx">Excel (.xlsx)</option>
-        <option value="csv">CSV</option>
-      </select></label></div>
+        <option value="xlsx" {{ '' if grande else 'selected' }}>Excel (.xlsx)</option>
+        <option value="csv" {{ 'selected' if grande else '' }}>CSV</option>
+      </select></label>{% if grande %}<span class="muted">Con {{ fmt(s.r4.final_n) }} afiliados se recomienda CSV: sale en segundos;
+      Excel tarda minutos y pasadas 1.048.576 filas sigue en otra hoja.</span>{% endif %}</div>
   <div class="dl" style="margin-top:10px">{% for clave, (nombre, _f, cuantos) in descargas.items() %}
     <button class="btn sec" name="clave" value="{{ clave }}" type="submit" {{ '' if cuantos else 'disabled' }}><span>{{
         nombre }}</span><span>{{ fmt(cuantos) }}</span></button>{% endfor %}
@@ -31,8 +32,8 @@
 {% if municipios %}
 <form method="get" action="{{ url_for('descargar_zip') }}" class="row">
   <label class="row">Formato <select name="formato">
-      <option value="xlsx">Excel (.xlsx)</option>
-      <option value="csv">CSV</option>
+      <option value="xlsx" {{ '' if grande else 'selected' }}>Excel (.xlsx)</option>
+      <option value="csv" {{ 'selected' if grande else '' }}>CSV</option>
     </select></label>
   <button class="btn" type="submit">Descargar todo (ZIP)</button>
   <span class="muted">{{ fmt(municipios|length) }} municipios · {{ fmt(n_archivos) }} archivos</span>

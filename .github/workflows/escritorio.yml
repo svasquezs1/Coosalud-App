@@ -1,0 +1,35 @@
+name: Escritorio
+# Arma la aplicación de escritorio para Windows (la que usa el cliente), Mac y Linux, y la prueba sin ventana.
+# Se descarga desde la pestaña Actions -> la ejecución -> Artifacts.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+jobs:
+  armar:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: ODBC en Linux (lo pide pyodbc)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y unixodbc
+      - run: pip install -r requirements-escritorio.txt
+      - run: python -m pytest -q
+      - run: pyinstaller --noconfirm empaquetado/coosalud.spec
+      - name: Prueba del ejecutable (sin ventana)
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then ./dist/CruceCoosalud/CruceCoosalud.exe --comprobar
+          elif [ "$RUNNER_OS" = "macOS" ]; then ./dist/CruceCoosalud.app/Contents/MacOS/CruceCoosalud --comprobar
+          else ./dist/CruceCoosalud/CruceCoosalud --comprobar; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CruceCoosalud-${{ runner.os }}
+          path: ${{ runner.os == 'macOS' && 'dist/CruceCoosalud.app' || 'dist/CruceCoosalud' }}

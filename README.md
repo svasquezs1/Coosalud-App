@@ -1,6 +1,6 @@
 # Cruce de afiliados — Coosalud EPS
 
-Aplicación web (Python · Flask · pandas) que automatiza el **cruce mensual de afiliados**: cruce contra BDUA → IPS por municipio y régimen → documentos y contactos → archivos para descargar.
+Aplicación de escritorio (Python · Flask · DuckDB · ventana propia con pywebview; también funciona en el navegador) que automatiza el **cruce mensual de afiliados**: cruce contra BDUA → IPS por municipio y régimen → documentos y contactos → archivos para descargar.
 Proyecto académico EAFIT (Sistemas de Información, 2026-2) con Coosalud EPS. Equipo: Santiago José Puello Berrocal · Juan Diego Muñoz Buitrago · Sebastián Vásquez Saldarriaga.
 
 > 🔒 **Este repositorio no contiene datos reales y nunca debe contenerlos** (datos de salud, Ley 1581 de 2012). Para probar se usan solo los archivos de `datos_prueba_ficticios/`.
@@ -9,6 +9,7 @@ Proyecto académico EAFIT (Sistemas de Información, 2026-2) con Coosalud EPS. E
 | Quiero… | Ir a |
 |---|---|
 | Ejecutarlo ya | [1. Inicio rápido](#1-inicio-rápido) |
+| Usarlo con 6 a 10 millones de afiliados / armar el .exe | [Aplicación de escritorio y archivos grandes](#aplicación-de-escritorio-y-archivos-grandes) |
 | Saber cómo se usa | [2. Uso paso a paso](#2-uso-paso-a-paso) |
 | Ver qué columnas piden y qué archivos entrega | [3. Archivos de entrada y salida](#3-archivos-de-entrada-y-salida) |
 | Entender las reglas del negocio | [4. Reglas de negocio](#4-reglas-de-negocio) |
@@ -30,14 +31,15 @@ Requisitos: **Python 3.11 o superior** (probado con 3.13 y 3.14).
 - Mac / Linux: `./iniciar.sh` (si no deja: `chmod +x iniciar.sh`)
 - Windows: doble clic en `iniciar.bat`
 
-Crean el entorno `.venv`, instalan lo necesario y abren el servidor en <http://localhost:8080>.
+Crean el entorno `.venv`, instalan lo necesario y abren la aplicación **en su propia ventana**. Para usarla en el navegador (<http://localhost:8080>): `./iniciar.sh --navegador` o `iniciar.bat --navegador`.
 
 **Opción B — manual**
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-python app.py                      # http://localhost:8080
+python app.py                      # en el navegador: http://localhost:8080
+# o, en ventana propia:  pip install -r requirements-escritorio.txt && python escritorio.py
 ```
 > ⚠️ Ejecute siempre con el entorno activo (`python app.py` después de activarlo, o `.venv/bin/python app.py`). Con el Python del sistema aparece `ModuleNotFoundError: No module named 'pandas'`.
 
@@ -96,7 +98,8 @@ flowchart LR
 | Archivo | Responsabilidad | No debe |
 |---|---|---|
 | `app.py` | Rutas Flask, sesión, cabeceras de seguridad, descargas | Contener reglas de negocio |
-| `cruce/proceso.py` | Las 3 reglas de negocio como **funciones puras** | Importar Flask ni leer archivos |
+| `cruce/proceso.py` | Las 3 reglas de negocio como **funciones puras** (consultas DuckDB) | Importar Flask ni leer archivos |
+| `cruce/motor.py` | DuckDB en memoria (comprimida) por sesión y `Tabla`: tabla/vista con orden `_fila` que se usa como un DataFrame sin traer millones de filas a Python | Conocer las reglas |
 | `cruce/lectura.py` | Excel/CSV en memoria → tabla de texto con encabezados en MAYÚSCULAS | Decidir qué columnas importan |
 | `cruce/exportar.py` | Tabla → bytes `.xlsx`/`.csv` en memoria | Escribir a disco |
 | `cruce/sesion.py` | Estado por persona en memoria, vence a los 30 min, borra en cascada | Conocer HTTP |
@@ -104,7 +107,8 @@ flowchart LR
 | `cruce/sqlserver.py` | Lectura de tablas desde SQL Server (solo SELECT, nombres validados) → la misma tabla de texto que un archivo | Conocer Flask ni guardar claves |
 | `cruce/acceso.py` | Quién usa la app: usuario del equipo, clave compartida o usuario de Windows | Conocer las rutas |
 | `cruce/config.py` | Constantes y carga de reglas y alias por defecto | Tener reglas incrustadas |
-| `servidor.py` | Arranque con waitress y variables de entorno | Tener rutas |
+| `servidor.py` | Arranque con waitress y variables de entorno (modo navegador) | Tener rutas |
+| `escritorio.py` | Ventana propia, diálogos del sistema para abrir/guardar, servidor interno con llave | Tener reglas |
 | `templates/` `static/` | Pantallas en HTML + CSS, **sin JavaScript** | Calcular nada |
 | `tests/` | 43 pruebas con datos ficticios | Usar datos reales |
 
@@ -309,6 +313,37 @@ Después: invitar a los compañeros (*Settings → Collaborators*) y a las profe
 | No abre desde otro equipo | `CRUCE_HOST=127.0.0.1` o firewall | `CRUCE_HOST=0.0.0.0` + `CRUCE_CLAVE` + abrir el puerto interno |
 | La sesión se cerró sola | 30 minutos sin uso | Volver a cargar los archivos |
 | Lento con Excel grande | Leer/escribir Excel es lento | Usar CSV |
+
+## Aplicación de escritorio y archivos grandes
+**Para qué:** una persona, en su propio PC (Windows para el cliente; Mac y Linux también), cruza **6 a 10 millones de afiliados**. Ni pandas ni Excel sirven a esa escala: pandas necesita más de 20 GB de RAM y Excel admite como máximo 1.048.576 filas por hoja.
+
+**Cómo funciona:** las pantallas son las mismas, en una ventana propia (`escritorio.py`, con Edge WebView2 en Windows). Los datos viven en una base **DuckDB en memoria y comprimida**, propia de la sesión. No es un servidor aparte ni hay que instalar nada más. Los archivos se abren directo desde el disco con **«Elegir archivo en el equipo…»**, sin subirlos. Las descargas se guardan donde la persona elija.
+
+**Medido** con datos ficticios de 10 millones de filas × 37 columnas (CSV de 5,2 GB), en un equipo de 4 núcleos:
+
+| Paso | Tiempo |
+|---|---|
+| Leer la base nacional (CSV) | 34 s |
+| Leer 4 tablas BDUA (9,4 millones de filas) | 3 s |
+| Cruce con BDUA | 16 s |
+| IPS por municipio | 2 s |
+| Documentos y contactos | 5 s |
+| Exportar la base final (7 millones de filas, CSV de 3,6 GB) | 13 s |
+
+La RAM máxima fue de **4,4 GB**; se recomienda un equipo con 16 GB. Para millones de filas, **use CSV**, que sale en segundos. Excel escribe unas 6.000 filas por segundo y, pasadas 1.048.576 filas, sigue en las hojas «Datos 2», «Datos 3»… La pantalla del paso 5 propone CSV automáticamente cuando hay más de 200.000 afiliados.
+
+**Privacidad:** DuckDB no usa archivos temporales: si falta memoria, la operación falla con un mensaje. Con `CRUCE_TEMP_DIR=<carpeta>` se le permite apoyarse en disco. Al exportar CSV o Excel grandes se escriben partes de apoyo **junto al archivo de destino** y se borran al terminar. La ventana usa modo privado (sin caché) y el servidor interno solo atiende a la ventana: escucha en 127.0.0.1, en un puerto al azar, y pide una llave de un solo uso. Al cerrar la ventana, todo desaparece.
+
+| Variable | Uso |
+|---|---|
+| `CRUCE_MEMORIA` | Límite de RAM para DuckDB, p. ej. `12GB` (por defecto ~80 % de la RAM) |
+| `CRUCE_TEMP_DIR` | Carpeta en la que DuckDB puede apoyarse si falta RAM (por defecto ninguna) |
+| `CRUCE_MAX_SUBIDA_GB` | Tamaño máximo de un archivo subido en modo navegador (por defecto 4) |
+
+**Armar el ejecutable** (carpeta `dist/CruceCoosalud/` con `CruceCoosalud.exe`):
+- Automático: en GitHub, pestaña *Actions* → **Escritorio** → *Run workflow*. Arma Windows, Mac y Linux, corre las pruebas, prueba el ejecutable sin ventana (`--comprobar`) y deja cada versión para descargar en *Artifacts*.
+- A mano: `pip install -r requirements-escritorio.txt` y luego `pyinstaller empaquetado/coosalud.spec`. Se arma en cada sistema: el `.exe` de Windows se arma en Windows.
+- Para SQL Server, el equipo del cliente necesita *ODBC Driver 18 for SQL Server*.
 
 ## Glosario
 **EPS** entidad promotora de salud · **IPS** institución prestadora (código en `IPS_ASIGNADA`) · **BDUA** base de datos única de afiliados · **Vigente** afiliación activa según el estado · **Portabilidad** atención en un municipio distinto al de afiliación · **CIDH** población especial `9-CIDH` · **CODIGOIPS** código de la IPS asignada · **CC / TI / RC / CN** cédula / tarjeta de identidad / registro civil / certificado de nacido vivo · **HU-xx** historia de usuario xx · **Función pura** función cuyo resultado depende solo de sus parámetros.

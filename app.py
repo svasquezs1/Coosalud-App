@@ -42,15 +42,34 @@ ACCESO = Acceso.desde_entorno()
 # Si la aplicación solo escucha en este equipo, quien la usa es quien la abrió: se muestra el usuario del equipo.
 USUARIO_LOCAL = usuario_del_equipo() if os.environ.get("CRUCE_HOST", "127.0.0.1") == "127.0.0.1" else None
 
-# Aplicación de escritorio (escritorio.py): diálogos nativos para abrir y guardar archivos. En el navegador quedan en None.
-ESCRITORIO = {"abrir": None, "guardar": None}
+# Aplicación de escritorio (escritorio.py): diálogos nativos para abrir y guardar archivos, y la llave que solo conoce
+# la ventana de la aplicación. En el navegador quedan en None.
+ESCRITORIO = {"abrir": None, "guardar": None, "llave": None}
+FILAS_EXCEL_RAPIDO = 200_000      # por encima, se sugiere CSV (Excel escribe unas 6.000 filas por segundo)
 
 PASOS = [(1, "Cargar archivos"), (2, "Cruce con BDUA"), (3, "IPS por municipio"), (4, "Documentos y contactos"), (5, "Resumen y descargas")]
 
 
 # ------------------------------------------------------------------ sesión, acceso y cabeceras
+@app.get("/entrar")
+def entrar():
+    """La ventana de escritorio entra con una llave de un solo uso; así otro programa o usuario del mismo equipo no
+    puede abrir la aplicación aunque descubra el puerto."""
+    llave = ESCRITORIO["llave"]
+    if not llave or not secrets.compare_digest(request.args.get("llave", ""), llave):
+        abort(403)
+    resp = redirect(url_for("paso", n=1))
+    resp.set_cookie("llave", llave, httponly=True, samesite="Strict")
+    return resp
+
+
 @app.before_request
 def antes():
+    if ESCRITORIO["llave"] and request.endpoint not in ("entrar", "static"):
+        if not secrets.compare_digest(request.cookies.get("llave", ""), ESCRITORIO["llave"]):
+            return Response("Abra la aplicación desde su acceso directo.", 403)
+    if request.endpoint in ("entrar", "static"):
+        return None
     usuario = USUARIO_LOCAL
     if ACCESO.windows:   # el servidor web de la empresa autentica con Windows y nos dice quién es
         usuario = usuario_remoto(ACCESO, request.remote_addr, request.headers, request.environ)
@@ -119,7 +138,9 @@ app.jinja_env.globals.update(fmt=fmt, pct=pct, vista=vista, PASOS=PASOS)
 
 @app.context_processor
 def contexto():
-    return {"s": getattr(g, "s", None), "mensaje": _pop_mensaje(), "usuario": getattr(g, "usuario", None)}
+    s = getattr(g, "s", None)
+    return {"s": s, "mensaje": _pop_mensaje(), "usuario": getattr(g, "usuario", None), "escritorio": bool(ESCRITORIO["abrir"]),
+            "grande": bool(s is not None and s.r4 is not None and s.r4.final_n > FILAS_EXCEL_RAPIDO)}
 
 def _pop_mensaje():
     if not hasattr(g, "s"):
