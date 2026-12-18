@@ -175,7 +175,7 @@ def test_leer_desde_sql_server_da_el_mismo_resultado_que_los_archivos(cli, m):
     sesion = next(s for s in m.almacen._d.values() if s.nac_nombre == "BD_SINERGIA_09102026 (SQL Server)")
     esperado, _ = leer_tabla("AFI_BDUA_DEMO.xlsx", (D / "AFI_BDUA_DEMO.xlsx").read_bytes(), sesion.alias)
     assert list(sesion.bdua) == ["AFI_BDUA_2026_08"]
-    leida = sesion.bdua["AFI_BDUA_2026_08"]                 # solo las columnas que usa el cruce
+    leida = sesion.bdua["AFI_BDUA_2026_08"].df()            # solo las columnas que usa el cruce
     assert set(leida.columns) >= {"TIPO_IDENTIFICACION", "NUMERO_IDENTIFICACION", "ESTADO"}
     pd.testing.assert_frame_equal(leida, esperado[list(leida.columns)])
     cli.post("/paso/1/continuar", data={"estado": EST, "deps": "05,17,27"})
@@ -266,14 +266,14 @@ def test_listar_tablas_usa_catalogo_sin_filtros():
 
 
 def test_sql_nacional_sin_estado_muestra_columnas_faltantes(cli, monkeypatch):
-    leer = S.leer_tabla_sql
-    def sin_estado(conn, ref, alias=None, **kw):
-        tabla, originales = leer(conn, ref, alias, **kw)
+    from cruce.lectura import cargar_df
+    cargar = S.cargar_tabla_sql
+    def sin_estado(conn, ref, con, alias=None, **kw):
+        tabla, originales = cargar(conn, ref, con, alias, **kw)
         if "BD_SINERGIA" in ref:
-            tabla = tabla.drop(columns=["ESTADO"])
-            originales = [c for c in originales if c.upper() != "ESTADO"]
+            tabla, originales = cargar_df(con, tabla.df().drop(columns=["ESTADO"]), alias)
         return tabla, originales
-    monkeypatch.setattr(S, "leer_tabla_sql", sin_estado)
+    monkeypatch.setattr(S, "cargar_tabla_sql", sin_estado)
     cli.post("/paso/1/sql", data={"accion": "buscar", "servidor": "srv"})
     respuesta = cli.post("/paso/1/sql", data={"accion": "leer", "tabla_nac": "dbo.BD_SINERGIA_09102026", "tabla_bdua": "dbo.AFI_BDUA_2026_08"}, follow_redirects=True)
     assert respuesta.status_code == 200

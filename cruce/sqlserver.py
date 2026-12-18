@@ -187,3 +187,49 @@ def leer_tabla_sql(conn, ref: str, alias: list[dict] | None = None, trozo: int =
         raise ErrorSQL(f"No se pudo leer {ref}: {str(e)[:300]}")
     df = pd.concat(partes, ignore_index=True) if partes else pd.DataFrame(columns=columnas)
     return preparar_tabla(df, alias)
+
+
+def cargar_tabla_sql(conn, ref: str, con_duckdb, alias: list[dict] | None = None, trozo: int = 50_000,
+                     necesarias: tuple[list[str], list[str]] | None = None):
+    """Como leer_tabla_sql, pero cada trozo pasa directo a DuckDB: con millones de filas no se arma nunca un
+    DataFrame completo en memoria. Devuelve (Tabla, encabezados originales)."""
+    from .lectura import _crear_desde
+    from .motor import ej, nuevo_nombre, q
+    staging = nuevo_nombre("sql")
+    try:
+        cur = conn.cursor()
+        seleccion = "*"
+        if necesarias:
+            cur.execute(f"SELECT * FROM {ref} WHERE 1 = 0")
+            cols = columnas_a_leer([d[0] for d in cur.description], alias, necesarias)
+            if cols:
+                seleccion = ", ".join(_corchetes(c) for c in cols)
+            cur = conn.cursor()
+        cur.execute(f"SELECT {seleccion} FROM {ref}")
+        columnas = [d[0] for d in cur.description]
+        creada = False
+        while True:
+            filas = cur.fetchmany(trozo)
+            if not filas:
+                break
+            lote = pd.DataFrame.from_records([tuple(f) for f in filas], columns=columnas).astype(str)
+            lote.columns = [f"c{i}" for i in range(len(columnas))]         # nombres seguros; los reales se ponen al final
+            con_duckdb.register(staging + "_lote", lote)
+            try:
+                ej(con_duckdb, (f"INSERT INTO {q(staging)} SELECT * FROM {q(staging + '_lote')}" if creada else
+                                f"CREATE TABLE {q(staging)} AS SELECT * FROM {q(staging + '_lote')}"))
+            finally:
+                con_duckdb.unregister(staging + "_lote")
+            creada = True
+        if not creada:
+            ej(con_duckdb, f"CREATE TABLE {q(staging)} AS SELECT " +
+               (", ".join(f"''::VARCHAR AS c{i}" for i in range(len(columnas))) or "1 AS c0") + " WHERE false")
+    except ErrorSQL:
+        raise
+    except Exception as e:
+        raise ErrorSQL(f"No se pudo leer {ref}: {str(e)[:300]}")
+    origen = f"(SELECT {', '.join(f'c{i} AS {q(c)}' for i, c in enumerate(columnas))} FROM {q(staging)})"
+    try:
+        return _crear_desde(con_duckdb, origen, columnas, alias)
+    finally:
+        ej(con_duckdb, f"DROP TABLE IF EXISTS {q(staging)}")

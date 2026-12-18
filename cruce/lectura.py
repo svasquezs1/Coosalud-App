@@ -32,10 +32,14 @@ def nombres_efectivos(originales: list[str], alias: list[dict]) -> list[str]:
     return res
 
 
-def renombrar(df: pd.DataFrame, originales: list[str], alias: list[dict]) -> list[str]:
-    """Vuelve a poner los nombres de columna a partir de los encabezados originales (cuando cambian los alias)."""
+def renombrar(df, originales: list[str], alias: list[dict]) -> list[str]:
+    """Vuelve a poner los nombres de columna a partir de los encabezados originales (cuando cambian los alias).
+    Sirve para un DataFrame o para una Tabla cargada en DuckDB (ahí solo se rehace la vista, sin copiar datos)."""
     efectivos = nombres_efectivos(originales, alias)
-    df.columns = [e.upper() for e in efectivos]
+    if hasattr(df, "cruda"):
+        _rehacer_vista(df, efectivos)
+    else:
+        df.columns = [e.upper() for e in efectivos]
     return efectivos
 
 
@@ -91,3 +95,106 @@ def preparar_tabla(df: pd.DataFrame, alias: list[dict] | None = None) -> tuple[p
 def columnas_faltantes(encabezados: list[str], requeridas: list[str]) -> list[str]:
     tiene = {h.upper() for h in encabezados}
     return [c for c in requeridas if c not in tiene]
+
+
+# ---------------------------------------------------------------- tablas grandes (DuckDB)
+# Las tablas de afiliados (millones de filas) no pasan por pandas: se cargan en DuckDB y se normalizan allí, con
+# las mismas reglas de preparar_tabla (texto sin espacios a los lados, fechas aaaa/mm/dd, «3001234567.0» -> «3001234567»).
+_ESPACIOS = " \t\r\n\x0b\x0c\xa0"
+
+
+def _normalizar_sql(expr: str) -> str:
+    s = f"coalesce(trim(CAST({expr} AS VARCHAR), '{_ESPACIOS}'), '')"
+    return (f"(CASE WHEN length({s}) = 19 AND regexp_full_match({s}, '\\d{{4}}-\\d{{2}}-\\d{{2}} 00:00:00') "
+            f"THEN replace(substr({s}, 1, 10), '-', '/') "
+            f"WHEN {s} LIKE '%.0' AND regexp_full_match({s}, '\\d+\\.0') THEN substr({s}, 1, length({s}) - 2) "
+            f"WHEN {s} IN ('nan', 'NaT', 'None') THEN '' ELSE {s} END)")
+
+
+def _crear_desde(con, origen_sql: str, columnas_origen: list[str], alias: list[dict] | None):
+    from .motor import Tabla, ej, nuevo_nombre, q
+    originales = [str(c).strip() for c in columnas_origen]
+    vistos, idx = set(), []
+    for i, o in enumerate(originales):                       # columnas repetidas (sin importar mayúsculas): la primera
+        if o.upper() not in vistos:
+            vistos.add(o.upper()); idx.append(i)
+    originales = [originales[i] for i in idx]
+    cruda = nuevo_nombre("crudo")
+    cols = ", ".join(f"{_normalizar_sql(q(columnas_origen[i]))} AS c{j}" for j, i in enumerate(idx))
+    ej(con, f"CREATE TABLE {q(cruda)} AS SELECT {cols} FROM {origen_sql}")
+    tabla = Tabla(con, nuevo_nombre("v"))
+    tabla.cruda, tabla.originales = cruda, originales
+    renombrar(tabla, originales, alias or [])
+    return tabla, originales
+
+
+def _rehacer_vista(tabla, efectivos: list[str]) -> None:
+    from .motor import FILA, ej, q
+    cols = ", ".join(f"c{j} AS {q(e.upper())}" for j, e in enumerate(efectivos))
+    ej(tabla.con, f"CREATE OR REPLACE VIEW {tabla.ref} AS SELECT rowid AS {FILA}, {cols} FROM {q(tabla.cruda)}")
+    tabla._columnas = [e.upper() for e in efectivos]
+    tabla._n = None
+
+
+def cargar_df(con, df: pd.DataFrame, alias: list[dict] | None = None):
+    """DataFrame (Excel o un lote de SQL Server) -> Tabla de DuckDB normalizada. Devuelve (tabla, encabezados originales)."""
+    from .motor import nuevo_nombre, q
+    src = nuevo_nombre("src")
+    datos = df.copy()
+    datos.columns = [str(c) for c in datos.columns]
+    con.register(src, datos)
+    try:
+        return _crear_desde(con, q(src), list(datos.columns), alias)
+    finally:
+        con.unregister(src)
+
+
+def _separador(primera_linea: str) -> str:
+    return ";" if primera_linea.count(";") > primera_linea.count(",") else ","
+
+
+def cargar_archivo(con, nombre: str, contenido: bytes | None = None, ruta: str | None = None, alias: list[dict] | None = None):
+    """Archivo de afiliados -> Tabla de DuckDB. CSV/TXT: lo lee DuckDB directamente (de la ruta del equipo o de los bytes
+    subidos), en UTF-8 o Windows-1252. Excel: calamine -> DuckDB (Excel admite como máximo 1.048.576 filas por hoja)."""
+    import io as _io
+    from .motor import ej, nuevo_nombre, q
+    if re.search(r"\.(csv|txt)$", nombre, re.I):
+        if ruta:
+            with open(ruta, "rb") as f:
+                cabeza = f.read(64 * 1024)
+        else:
+            cabeza = contenido[:64 * 1024]
+        sep = _separador(decodificar(cabeza.split(b"\n", 1)[0]))
+        if ruta:
+            origen = _csv_sql(ruta, sep, "utf-8")
+            try:
+                con.execute(f"SELECT count(*) FROM {origen}").fetchall()[0]      # falla aquí si no es UTF-8
+            except Exception as e:
+                if "unicode" not in str(e).lower():
+                    raise
+                origen = _csv_sql(ruta, sep, "latin-1")
+            columnas = [d[0] for d in con.execute(f"SELECT * FROM {origen} LIMIT 0").description]
+            return _crear_desde(con, origen, columnas, alias)
+        try:
+            contenido.decode("utf-8")
+            datos = contenido
+        except UnicodeDecodeError:
+            datos = contenido.decode("cp1252", errors="replace").encode("utf-8")
+        rel = con.read_csv(_io.BytesIO(datos), header=True, all_varchar=True, delimiter=sep, quotechar='"', escapechar='"')
+        src = nuevo_nombre("csv")
+        rel.create_view(src)
+        try:
+            return _crear_desde(con, q(src), rel.columns, alias)
+        finally:
+            ej(con, f"DROP VIEW IF EXISTS {q(src)}")
+    if ruta:
+        with open(ruta, "rb") as f:
+            contenido = f.read()
+    df = pd.read_excel(_io.BytesIO(contenido), dtype=str, keep_default_na=False, na_filter=False, engine=_motor_excel())
+    return cargar_df(con, df, alias)
+
+
+def _csv_sql(ruta: str, sep: str, codificacion: str) -> str:
+    from .motor import lit
+    return (f"read_csv({lit(ruta)}, header = true, all_varchar = true, delim = {lit(sep)}, quote = '\"', escape = '\"', "
+            f"encoding = {lit(codificacion)})")

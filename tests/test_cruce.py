@@ -25,7 +25,8 @@ def test_cruce(r2):
     assert (r2.total, r2.vigentes, r2.no_vigentes, r2.fuera, r2.duplicados, r2.base_n) == (654, 543, 111, 7, 14, 522)
     assert (r2.cruzan, len(r2.no_cruzan), r2.bdua_total) == (492, 30, 735)
     assert (r2.nv_encontrados, r2.no_vigentes - r2.nv_encontrados) == (73, 38)
-    assert r2.base["NUMERO_IDENTIFICACION"].is_unique or r2.base[["TIPO_IDENTIFICACION", "NUMERO_IDENTIFICACION"]].duplicated().sum() == 0
+    base = r2.base.df()
+    assert base["NUMERO_IDENTIFICACION"].is_unique or base[["TIPO_IDENTIFICACION", "NUMERO_IDENTIFICACION"]].duplicated().sum() == 0
 
 
 def test_solo_numero_cruza_igual_o_mas(datos, r2):
@@ -39,7 +40,7 @@ def test_ips(r2):
     assert (r3.total, r3.correctas, len(r3.por_corregir), r3.sin_regla_total) == (522, 441, 65, 16)
     assert r3.base is not r2.base and "IPS_ORIGINAL" in r3.base and "IPS_ORIGINAL" not in r2.base   # no toca la base original
     # lo corregido queda con la IPS propuesta
-    r3b = P.revisar_ips(r3.base.drop(columns="IPS_ORIGINAL"), C.reglas_ips_por_defecto(), False)
+    r3b = P.revisar_ips(r3.base.df().drop(columns="IPS_ORIGINAL"), C.reglas_ips_por_defecto(), False)
     assert len(r3b.por_corregir) == 0
 
 
@@ -74,8 +75,9 @@ def test_municipio_con_dos_ips_conserva_la_permitida():
                          "IPS_ASIGNADA": ["A", "B", "Z"]})
     regla = [dict(dep="05", city="154", reg="SUBSIDIADO", ips="A", alt="B", nombre="Municipio de prueba")]
     r = P.revisar_ips(base, regla, True)
-    assert r.correctas == 2 and list(r.por_corregir["NUMERO_IDENTIFICACION"]) == ["3"]
-    assert r.base.loc[2, "IPS_ASIGNADA"] == "A" and r.base.loc[2, "IPS_ORIGINAL"] == "Z"
+    assert r.correctas == 2 and list(r.por_corregir.df()["NUMERO_IDENTIFICACION"]) == ["3"]
+    b = r.base.df()
+    assert b.loc[2, "IPS_ASIGNADA"] == "A" and b.loc[2, "IPS_ORIGINAL"] == "Z"
 
 
 def test_sesiones_vencen_por_inactividad(monkeypatch):
@@ -94,9 +96,9 @@ def test_base_nacional_con_columnas_que_se_llaman_como_las_de_salida(datos, r2):
     nac2["TABLA_BDUA"] = "Y"
     nac2["_K"] = "Z"
     r = P.cruzar(nac2, bd, set(C.ESTADOS_VIGENTES_CONOCIDOS), {"05", "17", "27"})
-    assert r.cruzan == r2.cruzan and r.no_cruzan.shape == r2.no_cruzan.shape
-    assert list(r.nv_filas["ESTADO_BDUA"]) == list(r2.nv_filas["ESTADO_BDUA"])
-    assert "X" not in set(r.nv_filas["ESTADO_BDUA"])
+    assert r.cruzan == r2.cruzan and r.no_cruzan.df().shape == r2.no_cruzan.df().shape
+    assert list(r.nv_filas.df()["ESTADO_BDUA"]) == list(r2.nv_filas.df()["ESTADO_BDUA"])
+    assert "X" not in set(r.nv_filas.df()["ESTADO_BDUA"])
 
 
 def test_archivos_por_prestador_como_las_consultas_del_area():
@@ -114,7 +116,7 @@ def test_archivos_por_prestador_como_las_consultas_del_area():
     assert n("BD CAUCASIA - E.S.E. HOSPITAL CESAR URIBE - PYM") == 3                    # subsidiado con cualquiera de las dos
     assert n("BD CAUCASIA - MEFESALUD IPS - RECUPERACION") == 1 + 1 + 3                 # subsidiado con su IPS o sin IPS + todo el contributivo
     prom = M.filas_del_prestador(final, d, "BD PROMEDAN")                               # Medellín solo contributivo; Itagüí ambos; IPS forzada
-    assert len(prom) == 2 and set(prom["IPS_ASIGNADA"]) == {"050010909901"}
+    assert len(prom) == 2 and set(prom.df()["IPS_ASIGNADA"]) == {"050010909901"}
     assert final.loc[8, "IPS_ASIGNADA"] == "X"                                         # la base final no se modifica
     tabla = M.prestadores(final, d, [])
     assert tabla.set_index("ARCHIVO").loc["BD PROMEDAN", "CARPETA"] == "VARIOS MUNICIPIOS"
