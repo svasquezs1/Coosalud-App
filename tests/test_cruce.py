@@ -132,3 +132,24 @@ def test_varias_llaves_cruzan_por_cualquiera_de_ellas(datos):
     assert ambas.por_llave == {"tipo_numero": uno.cruzan, "solo_numero": num.cruzan}
     assert ambas.cruzan + len(ambas.no_cruzan) == ambas.base_n and ambas.llaves == ["tipo_numero", "solo_numero"]
     assert P.columnas_llave_faltantes(nac, bd, ["tipo_numero", "afl_id"]) != []   # AFL_ID_BDUA no está en los datos de prueba
+
+
+def test_csv_de_excel_en_windows_conserva_tildes_y_enie():
+    from cruce.lectura import leer_tabla
+    contenido = "TIPO_IDENTIFICACION;NUMERO_IDENTIFICACION;CIUDAD\nCC;0012;PEÑOL\nTI;99;MEDELLÍN\n".encode("cp1252")
+    t, _ = leer_tabla("base.csv", contenido)
+    assert t["CIUDAD"].tolist() == ["PEÑOL", "MEDELLÍN"] and t["NUMERO_IDENTIFICACION"].tolist() == ["0012", "99"]
+
+
+def test_excel_con_calamine_da_los_mismos_textos_que_openpyxl():
+    import datetime as dt, io
+    import pandas as pd
+    from openpyxl import Workbook
+    from cruce.lectura import preparar_tabla
+    wb = Workbook(); ws = wb.active
+    ws.append(["NUM", "FECHA", "FECHAHORA", "CEL", "DEP", "VALOR", "VACIO"])
+    ws.append([1234567, dt.datetime(2020, 1, 5), dt.datetime(2020, 1, 5, 13, 30), 3001234567, "05", 1.5, None])
+    ws.append(["00123", dt.date(1999, 12, 31), dt.datetime(2021, 2, 3), "3001234567", 5, 2.0, ""])
+    b = io.BytesIO(); wb.save(b)
+    leer = lambda motor: preparar_tabla(pd.read_excel(io.BytesIO(b.getvalue()), dtype=str, keep_default_na=False, na_filter=False, engine=motor))[0]
+    pd.testing.assert_frame_equal(leer("calamine"), leer("openpyxl"))

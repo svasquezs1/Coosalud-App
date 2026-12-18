@@ -39,17 +39,35 @@ def renombrar(df: pd.DataFrame, originales: list[str], alias: list[dict]) -> lis
     return efectivos
 
 
+def _motor_excel() -> str:
+    """calamine lee Excel unas 2 veces más rápido que openpyxl y deja los mismos textos; si no está, openpyxl."""
+    try:
+        import python_calamine  # noqa: F401
+        return "calamine"
+    except ImportError:
+        return "openpyxl"
+
+
+def decodificar(contenido: bytes) -> str:
+    """CSV en UTF-8 (con o sin BOM) o, si no lo es, en Windows-1252 (lo que guarda Excel en Windows con «CSV»).
+    Antes se usaba UTF-8 con reemplazo y las Ñ y tildes quedaban dañadas sin aviso."""
+    try:
+        return contenido.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return contenido.decode("cp1252", errors="replace")
+
+
 def leer_tabla(nombre: str, contenido: bytes, alias: list[dict] | None = None) -> tuple[pd.DataFrame, list[str]]:
     """Devuelve (tabla con columnas en MAYÚSCULAS y todo como texto, encabezados originales del archivo).
     Los encabezados originales quedan alineados con las columnas de la tabla."""
     bruto = io.BytesIO(contenido)
     if re.search(r"\.(csv|txt)$", nombre, re.I):
-        texto = contenido.decode("utf-8-sig", errors="replace")
+        texto = decodificar(contenido)
         primera = texto.split("\n", 1)[0]
         sep = ";" if primera.count(";") > primera.count(",") else ","
         df = pd.read_csv(io.StringIO(texto), dtype=str, keep_default_na=False, sep=sep)
     else:
-        df = pd.read_excel(bruto, dtype=str, keep_default_na=False, na_filter=False)
+        df = pd.read_excel(bruto, dtype=str, keep_default_na=False, na_filter=False, engine=_motor_excel())
     return preparar_tabla(df, alias)
 
 
