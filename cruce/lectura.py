@@ -155,7 +155,9 @@ def _cargar_por_partes(con, destino: str, consulta: str, lector_con) -> None:
     escritor = con.cursor()
     try:
         ej(escritor, "USE datos")
-        lector = lector_con.sql(consulta).to_arrow_reader(FILAS_POR_PARTE)
+        rel = lector_con.sql(consulta)
+        leer = getattr(rel, "to_arrow_reader", None) or rel.fetch_arrow_reader     # DuckDB 2 / DuckDB 1.x
+        lector = leer(FILAS_POR_PARTE)
     except Exception:
         escritor.close()
         raise
