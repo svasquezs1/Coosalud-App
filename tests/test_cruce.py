@@ -64,8 +64,10 @@ def test_documentos_y_contactos(r2, datos):
 
 
 def test_celulares():
-    s = pd.Series(["3001234567", "+57 300 123 4567", "573001234567", "2001234567", "abc", ""])
-    ok = P._limpiar_celular(s).str.match(P._RE_CEL).tolist()
+    from cruce.motor import Tabla, lit
+    tabla = Tabla.desde_df(pd.DataFrame({"CELULAR": ["3001234567", "+57 300 123 4567", "573001234567", "2001234567", "abc", ""]}))
+    ok = [x for (x,) in tabla.con.execute(
+        f"SELECT regexp_full_match({P.celular_sql()}, {lit(P.CELULAR_VALIDO)}) FROM {tabla.ref} ORDER BY _fila").fetchall()]
     assert ok == [True, True, True, False, False, False]
 
 

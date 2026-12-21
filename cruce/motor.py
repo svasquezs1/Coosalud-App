@@ -7,8 +7,10 @@ Una ``Tabla`` es el nombre de una tabla o vista de DuckDB con:
 - las columnas visibles, con los nombres que usa la aplicación (MAYÚSCULAS, alias aplicados), todo como texto.
 Las funciones de ``cruce/`` reciben y devuelven Tablas; solo las vistas previas y los conteos pasan a pandas."""
 from __future__ import annotations
+import atexit
 import itertools
 import os
+import shutil
 import threading
 from typing import Iterable
 
@@ -40,21 +42,59 @@ def nuevo_nombre(prefijo: str = "t") -> str:
 
 
 def conectar() -> "duckdb.DuckDBPyConnection":
-    """Base de datos en memoria, privada de cada sesión. Por defecto NO escribe nada en disco
-    (ni archivos temporales): si hace falta más memoria de la que hay, la operación falla con un mensaje.
-    Con CRUCE_TEMP_DIR se permite usar esa carpeta como apoyo cuando falta RAM."""
+    """Base de datos privada de cada sesión.
+    - Por defecto, EN MEMORIA y comprimida: nada se escribe en disco; si falta RAM la operación falla con un mensaje.
+    - Con CRUCE_CARPETA_TRABAJO (o CRUCE_TEMP_DIR), la base va a un archivo en esa carpeta y DuckDB puede apoyarse en
+      disco cuando la RAM no alcanza: más lento, pero un equipo de 8 GB procesa 20 millones de afiliados sin caerse.
+      Los archivos se borran al cerrar la sesión o la aplicación (y al abrirla, si quedó alguno de un cierre forzado)."""
     con = duckdb.connect(":memory:")
-    # Base en memoria COMPRIMIDA: 10 millones de filas x 37 columnas pasan de ~6,5 GB a menos de 1 GB de RAM.
-    # La compresión se aplica en cada CHECKPOINT (ver compactar()).
-    ej(con, "ATTACH ':memory:' AS datos (COMPRESS)")
-    ej(con, "USE datos")
-    temp = os.environ.get("CRUCE_TEMP_DIR", "").strip()
-    ej(con, "SET temp_directory = ?", [temp])
+    carpeta = os.environ.get("CRUCE_CARPETA_TRABAJO", "").strip() or os.environ.get("CRUCE_TEMP_DIR", "").strip()
+    if carpeta:
+        trabajo = os.path.join(carpeta, f"sesion-{os.getpid()}-{nuevo_nombre('s')}")
+        os.makedirs(trabajo, exist_ok=True)
+        ej(con, f"ATTACH {lit(os.path.join(trabajo, 'datos.duckdb'))} AS datos")
+        ej(con, "USE datos")
+        ej(con, "SET temp_directory = ?", [os.path.join(trabajo, "apoyo")])
+        _CARPETAS[id(con)] = trabajo
+    else:
+        # Base en memoria COMPRIMIDA: 10 millones de filas x 37 columnas pasan de ~6,5 GB a menos de 1 GB de RAM.
+        # La compresión se aplica en cada CHECKPOINT (ver compactar()).
+        ej(con, "ATTACH ':memory:' AS datos (COMPRESS)")
+        ej(con, "USE datos")
+        ej(con, "SET temp_directory = ''")
     ej(con, "SET preserve_insertion_order = true")
-    limite = os.environ.get("CRUCE_MEMORIA", "").strip()          # p. ej. «12GB»; por defecto DuckDB usa ~80 % de la RAM
+    limite = os.environ.get("CRUCE_MEMORIA", "").strip()          # p. ej. «4GB»; por defecto DuckDB usa ~80 % de la RAM
     if limite:
         ej(con, "SET memory_limit = ?", [limite])
+    hilos = os.environ.get("CRUCE_HILOS", "").strip()             # menos hilos = menos memoria al mismo tiempo
+    if hilos:
+        ej(con, f"SET threads = {int(hilos)}")
     return con
+
+
+_CARPETAS: dict[int, str] = {}
+
+
+def cerrar(con) -> None:
+    """Cierra la base de la sesión y borra su carpeta de trabajo, si tenía."""
+    carpeta = _CARPETAS.pop(id(con), None)
+    try:
+        con.close()
+    finally:
+        if carpeta:
+            shutil.rmtree(carpeta, ignore_errors=True)
+
+
+def limpiar_carpeta_trabajo() -> None:
+    """Borra lo que haya quedado de sesiones anteriores (p. ej. si el equipo se apagó con la aplicación abierta)."""
+    carpeta = os.environ.get("CRUCE_CARPETA_TRABAJO", "").strip() or os.environ.get("CRUCE_TEMP_DIR", "").strip()
+    if carpeta and os.path.isdir(carpeta):
+        for nombre in os.listdir(carpeta):
+            if nombre.startswith("sesion-"):
+                shutil.rmtree(os.path.join(carpeta, nombre), ignore_errors=True)
+
+
+atexit.register(lambda: [shutil.rmtree(c, ignore_errors=True) for c in list(_CARPETAS.values())])
 
 
 def _tiene_datos(con) -> bool:

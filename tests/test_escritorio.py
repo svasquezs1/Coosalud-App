@@ -74,3 +74,15 @@ def test_excel_de_mas_de_un_millon_de_filas_sigue_en_otra_hoja(tmp_path, monkeyp
     datos, _ = E.a_bytes(df, "xlsx")
     hojas = pd.read_excel(io.BytesIO(datos), sheet_name=None, dtype=str)
     assert list(hojas) == ["Datos", "Datos 2", "Datos 3"] and [len(h) for h in hojas.values()] == [3, 3, 1]
+
+
+def test_modo_con_apoyo_en_disco_borra_su_carpeta_al_cerrar(tmp_path, monkeypatch):
+    """Equipos con poca RAM (8 GB): la base va a una carpeta de trabajo privada y se borra al cerrar."""
+    from cruce import lectura as L, motor
+    monkeypatch.setenv("CRUCE_CARPETA_TRABAJO", str(tmp_path))
+    monkeypatch.setenv("CRUCE_MEMORIA", "1GB")
+    con = motor.conectar()
+    tabla, _ = L.cargar_archivo(con, "BD_SINERGIA_DEMO.xlsx", ruta=str(D / "BD_SINERGIA_DEMO.xlsx"))
+    assert len(tabla) == 654 and any(p.name.startswith("sesion-") for p in tmp_path.iterdir())
+    motor.cerrar(con)
+    assert not any(tmp_path.iterdir())

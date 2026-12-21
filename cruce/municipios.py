@@ -21,8 +21,11 @@ def _claves_sql(final: Tabla) -> dict[str, str]:
 
 
 def limpiar_nombre(texto: str) -> str:
-    """Quita lo que no sirve en un nombre de archivo o carpeta y deja un solo espacio entre palabras."""
-    return re.sub(r"\s+", " ", re.sub(r'[\\/:*?"<>|\r\n\t]', " ", str(texto))).strip()
+    """Quita lo que no sirve en un nombre de archivo o carpeta y deja un solo espacio entre palabras.
+    Tampoco deja puntos al principio ni al final: así un nombre como «..» no puede salirse de su carpeta dentro del
+    ZIP, y Windows no rechaza el nombre."""
+    limpio = re.sub(r"\s+", " ", re.sub(r'[\\/:*?"<>|\r\n\t\x00-\x1f]', " ", str(texto))).strip()
+    return limpio.strip(". ") or "_"
 
 
 def _nombres_municipio(reglas: list[dict]) -> dict[tuple[str, str], str]:

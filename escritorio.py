@@ -43,15 +43,59 @@ def _carpeta_documentos() -> str:
     return ""
 
 
+def _ram_total_gb() -> float:
+    """RAM física del equipo, sin paquetes extra (Windows, Mac y Linux)."""
+    try:
+        if sys.platform == "win32":
+            import ctypes
+
+            class Estado(ctypes.Structure):
+                _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong), ("ullTotalPhys", ctypes.c_ulonglong),
+                            ("ullAvailPhys", ctypes.c_ulonglong), ("ullTotalPageFile", ctypes.c_ulonglong),
+                            ("ullAvailPageFile", ctypes.c_ulonglong), ("ullTotalVirtual", ctypes.c_ulonglong),
+                            ("ullAvailVirtual", ctypes.c_ulonglong), ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+            e = Estado(); e.dwLength = ctypes.sizeof(Estado)
+            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(e))
+            return e.ullTotalPhys / 1024 ** 3
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1024 ** 3
+    except Exception:
+        return 8.0
+
+
+def _carpeta_trabajo() -> str:
+    """Carpeta privada del usuario para el apoyo en disco (no la carpeta temporal compartida del sistema)."""
+    if sys.platform == "win32":
+        raiz = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    elif sys.platform == "darwin":
+        raiz = str(Path.home() / "Library" / "Caches")
+    else:
+        raiz = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+    return os.path.join(raiz, "CruceCoosalud", "trabajo")
+
+
+def configurar_memoria() -> None:
+    """Para que un equipo de 8 GB procese 20 millones de afiliados sin quedarse sin memoria: DuckDB usa como máximo
+    ~25 % de la RAM (entre 1,5 y 8 GB) y se apoya en una carpeta privada del usuario. Tarda algo más, pero no se cae.
+    Con CRUCE_SOLO_MEMORIA=1 se trabaja solo en memoria (nada en disco; requiere mucha más RAM)."""
+    ram = _ram_total_gb()
+    os.environ.setdefault("CRUCE_MEMORIA", f"{max(1.5, min(8.0, ram * 0.25)):.1f}GB")
+    if os.environ.get("CRUCE_SOLO_MEMORIA", "").strip() not in ("1", "si", "sí", "true"):
+        carpeta = os.environ.setdefault("CRUCE_CARPETA_TRABAJO", _carpeta_trabajo())
+        os.makedirs(carpeta, exist_ok=True)
+
+
 def main() -> None:
     os.environ.setdefault("CRUCE_HOST", "127.0.0.1")
+    configurar_memoria()
     if getattr(sys, "frozen", False):                      # ejecutable de PyInstaller: plantillas y datos van dentro
         os.chdir(getattr(sys, "_MEIPASS", os.path.dirname(sys.executable)))
     import webview
     from waitress import serve
 
     import app as aplicacion
-    from cruce import sesion
+    from cruce import motor, sesion
+
+    motor.limpiar_carpeta_trabajo()           # restos de un cierre forzado anterior
 
     sesion.INACTIVIDAD_SEGUNDOS = 0          # una sola persona en su equipo: la sesión dura lo que dure la ventana
     llave = secrets.token_urlsafe(32)
@@ -86,11 +130,20 @@ def main() -> None:
     hilo.start()
     _esperar(puerto)
     if "--comprobar" in sys.argv:          # prueba sin ventana (CI y soporte): arranca, carga los datos de prueba y sale
-        sys.exit(_comprobar(puerto, llave))
+        codigo = _comprobar(puerto, llave)
+        _cerrar_todo(aplicacion, motor)
+        sys.exit(codigo)
     ventana = webview.create_window(TITULO, f"http://127.0.0.1:{puerto}/entrar?llave={llave}",
                                     width=1280, height=860, min_size=(900, 600), text_select=True)
     webview.start(private_mode=True)       # sin caché ni cookies guardadas en disco
+    _cerrar_todo(aplicacion, motor)
     os._exit(0)                            # al cerrar la ventana termina todo (y la memoria con los datos se libera)
+
+
+def _cerrar_todo(aplicacion, motor) -> None:
+    """Cierra las bases de las sesiones y borra la carpeta de trabajo (en Windows un archivo abierto no se puede borrar)."""
+    aplicacion.almacen.borrar_todas()
+    motor.limpiar_carpeta_trabajo()
 
 
 def _comprobar(puerto: int, llave: str) -> int:
@@ -106,9 +159,14 @@ def _comprobar(puerto: int, llave: str) -> int:
         assert r.status == 200
     carpeta = Path("datos_prueba_ficticios")
     con = motor.conectar()
-    tabla, _ = cargar_archivo(con, "BD_SINERGIA_DEMO.xlsx", ruta=str(carpeta / "BD_SINERGIA_DEMO.xlsx"))
-    assert len(tabla) == 654, len(tabla)
-    print(f"OK: servidor interno en el puerto {puerto}, DuckDB {__import__('duckdb').__version__}, 654 filas de prueba leídas.")
+    try:
+        tabla, _ = cargar_archivo(con, "BD_SINERGIA_DEMO.xlsx", ruta=str(carpeta / "BD_SINERGIA_DEMO.xlsx"))
+        assert len(tabla) == 654, len(tabla)
+        limite = con.execute("SELECT current_setting('memory_limit')").fetchall()[0][0]
+    finally:
+        motor.cerrar(con)
+    print(f"OK: servidor interno en el puerto {puerto}, DuckDB {__import__('duckdb').__version__}, 654 filas de prueba leídas; "
+          f"límite de memoria {limite}; carpeta de trabajo: {os.environ.get('CRUCE_CARPETA_TRABAJO') or 'ninguna (solo memoria)'}.")
     return 0
 
 

@@ -215,7 +215,7 @@ def cargar_archivo(con, nombre: str, contenido: bytes | None = None, ruta: str |
     """Archivo de afiliados -> Tabla de DuckDB. CSV/TXT: lo lee DuckDB directamente (de la ruta del equipo o de los bytes
     subidos), en UTF-8 o Windows-1252. Excel: calamine -> DuckDB (Excel admite como máximo 1.048.576 filas por hoja)."""
     import io as _io
-    from .motor import ej, nuevo_nombre, q
+    from .motor import ej
     if re.search(r"\.(csv|txt)$", nombre, re.I):
         if ruta:
             with open(ruta, "rb") as f:
@@ -228,6 +228,9 @@ def cargar_archivo(con, nombre: str, contenido: bytes | None = None, ruta: str |
         try:
             ej(lector, "SET temp_directory = ''")
             if ruta:
+                # Desde el disco solo lee y entrega por partes: con 1 GB le sobra y no compite con la base de la sesión.
+                # (A los bytes subidos no se les pone límite: DuckDB 1.x reserva más memoria al leer desde Python.)
+                ej(lector, "SET memory_limit = '1GB'")
                 origen = _csv_sql(ruta, sep, "utf-8")
                 try:
                     lector.execute(f"SELECT count(*) FROM {origen}").fetchall()     # falla aquí si no es UTF-8

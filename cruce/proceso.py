@@ -1,8 +1,15 @@
 """Los tres procesos de la Entrega 1, en orden: 1) cruce contra BDUA, 2) IPS por municipio,
-3) documentos y contactos. Son funciones puras: reciben tablas y devuelven resultados."""
+3) documentos y contactos.
+
+Son funciones puras: reciben Tablas de DuckDB (o DataFrames, que se pasan a DuckDB) y devuelven resultados nuevos,
+sin modificar las entradas. Todo el trabajo pesado es SQL dentro de DuckDB; a Python solo llegan conteos y tablas
+pequeñas. Convenciones del SQL:
+- cada tabla trae ``_fila`` (orden original); los resultados conservan ese orden,
+- las columnas internas empiezan por «_» o «__» para no chocar con las de los archivos,
+- todo valor que viene de las reglas o de la pantalla entra con lit() / lista_lit() (escapado), y todo nombre de
+  columna con q(): nunca se pega texto del usuario sin escapar."""
 from __future__ import annotations
 import re
-from collections import Counter
 from dataclasses import dataclass, field
 import pandas as pd
 
@@ -11,35 +18,12 @@ from .lectura import columnas_faltantes
 from .motor import FILA, compactar, ej, Tabla, como_tabla, lista_lit, lit, pad, q, t, u
 
 # ---------------------------------------------------------------- utilidades
-def _t(s: pd.Series) -> pd.Series:
-    return s.fillna("").astype(str).str.strip()
-
-def _u(s: pd.Series) -> pd.Series:
-    return _t(s).str.upper()
-
-def _llave(df: pd.DataFrame, llave: str) -> pd.Series:
-    """Llave de cruce de cada fila. Si la persona no tiene el dato de la llave queda en "" y nunca cruza
-    (así dos filas vacías no se emparejan entre sí)."""
-    if llave == "afl_id":
-        return _t(df[COLUMNA_AFL])
-    num = _t(df["NUMERO_IDENTIFICACION"])
-    if llave == "solo_numero":
-        return num
-    return (_u(df["TIPO_IDENTIFICACION"]) + "|" + num).where(num != "", "")
-
-
-def columnas_llave_faltantes(nac: pd.DataFrame, bdua: dict[str, pd.DataFrame], llaves) -> list[str]:
+def columnas_llave_faltantes(nac: Tabla, bdua: dict[str, Tabla], llaves) -> list[str]:
     """Nombres de los archivos que no traen la columna que exige alguna de las llaves elegidas (solo AFL_ID_BDUA exige una extra)."""
     llaves = [llaves] if isinstance(llaves, str) else list(llaves)
     if "afl_id" not in llaves:
         return []
-    return ([f"la base nacional"] if COLUMNA_AFL not in nac.columns else []) + [n for n, t in bdua.items() if COLUMNA_AFL not in t.columns]
-
-def _pad(s: pd.Series, n: int) -> pd.Series:
-    return _t(s).str.zfill(n)
-
-def _cuenta(serie: pd.Series) -> dict:
-    return {(k if k != "" else "(vacío)"): int(v) for k, v in serie.value_counts(sort=True).items()}
+    return (["la base nacional"] if COLUMNA_AFL not in nac.columns else []) + [n for n, b in bdua.items() if COLUMNA_AFL not in b.columns]
 
 
 # ---------------------------------------------------------------- paso 2: cruce
@@ -289,29 +273,9 @@ def _num(v):
         return None
 
 
-def _parse_fecha(s: pd.Series) -> pd.Series:
-    """Acepta aaaa/mm/dd, aaaa-mm-dd y dd/mm/aaaa. Lo que no se pueda leer queda en NaT (versión pandas, para
-    tablas pequeñas; la de DuckDB es _fecha_sql)."""
-    def una(v: str):
-        v = v.strip()
-        m = re.match(r"^(\d{4})[/-](\d{1,2})[/-](\d{1,2})", v)
-        if m:
-            y, mo, d = map(int, m.groups())
-        else:
-            m = re.match(r"^(\d{1,2})[/-](\d{1,2})[/-](\d{4})", v)
-            if not m:
-                return pd.NaT
-            d, mo, y = map(int, m.groups())
-        try:
-            return pd.Timestamp(year=y, month=mo, day=d)
-        except ValueError:
-            return pd.NaT
-    cache = {v: una(v) for v in s.unique()}
-    return pd.to_datetime(s.map(cache))
-
-
 def _fecha_sql(col: str) -> str:
-    """Fecha de nacimiento en SQL con las mismas reglas que _parse_fecha (NULL si no se puede leer)."""
+    """Fecha de nacimiento: acepta aaaa/mm/dd, aaaa-mm-dd y dd/mm/aaaa (también con hora detrás).
+    Lo que no se pueda leer, o una fecha imposible como 2020-02-30, queda en NULL («vacía o inválida»)."""
     v = t(col)
     a = f"regexp_extract({v}, '^(\\d{{4}})[/-](\\d{{1,2}})[/-](\\d{{1,2}})', ['y', 'm', 'd'])"
     b = f"regexp_extract({v}, '^(\\d{{1,2}})[/-](\\d{{1,2}})[/-](\\d{{4}})', ['d', 'm', 'y'])"
@@ -322,13 +286,14 @@ def _fecha_sql(col: str) -> str:
     return f"(CASE WHEN {f} BETWEEN DATE '1677-09-22' AND DATE '2262-04-11' THEN {f} END)"
 
 
-def _limpiar_celular(s: pd.Series) -> pd.Series:
-    d = s.fillna("").astype(str).str.replace(r"\D", "", regex=True)
-    return d.where(~((d.str.len() == 12) & d.str.startswith("57")), d.str[2:])
+def celular_sql(col: str = "CELULAR") -> str:
+    """Celular normalizado: solo dígitos y sin el prefijo 57 (12 dígitos que empiezan por 57 -> los 10 últimos)."""
+    dig = f"regexp_replace({t(col)}, '[^0-9]', '', 'g')"
+    return f"(CASE WHEN length({dig}) = 12 AND starts_with({dig}, '57') THEN substr({dig}, 3) ELSE {dig} END)"
 
 
-_RE_CEL = r"^3\d{9}$"
-_RE_MAIL = r"^[^\s@]+@[^\s@]+\.[^\s@]+$"
+CELULAR_VALIDO = "3[0-9]{9}"                         # 10 dígitos que empiezan por 3
+CORREO_VALIDO = "[^\\s@]+@[^\\s@]+\\.[^\\s@]+"         # algo@dominio.ext
 
 
 def _doble(x: float) -> str:
@@ -395,12 +360,10 @@ def revisar_documentos_y_contactos(base2, reglas_doc: list[dict], fecha_ref: pd.
     contactables, sin_contacto = Tabla.vacia(con), Tabla.vacia(con)
     dup_n = dup_afi = 0
     if tiene:
-        dig = f"regexp_replace({t('CELULAR')}, '[^0-9]', '', 'g')"
-        cel = f"(CASE WHEN length({dig}) = 12 AND starts_with({dig}, '57') THEN substr({dig}, 3) ELSE {dig} END)"
         cont = Tabla.crear(con, f"""
-            WITH x AS (SELECT {FILA}, {cel} AS cel, {t('CORREO_ELECTRONICO')} AS mail FROM {final.ref})
-            SELECT {FILA}, cel, mail, regexp_full_match(cel, '3[0-9]{{9}}') AS c_ok,
-                   regexp_full_match(mail, '[^\\s@]+@[^\\s@]+\\.[^\\s@]+') AS m_ok FROM x""", prefijo="cont")
+            WITH x AS (SELECT {FILA}, {celular_sql()} AS cel, {t('CORREO_ELECTRONICO')} AS mail FROM {final.ref})
+            SELECT {FILA}, cel, mail, regexp_full_match(cel, {lit(CELULAR_VALIDO)}) AS c_ok,
+                   regexp_full_match(mail, {lit(CORREO_VALIDO)}) AS m_ok FROM x""", prefijo="cont")
         aux.append(cont)
         f = con.execute(f"""SELECT count(*) FILTER (WHERE c_ok AND m_ok), count(*) FILTER (WHERE c_ok AND NOT m_ok),
                 count(*) FILTER (WHERE NOT c_ok AND m_ok), count(*) FILTER (WHERE NOT c_ok AND NOT m_ok),

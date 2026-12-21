@@ -100,9 +100,9 @@ flowchart LR
 | `app.py` | Rutas Flask, sesión, cabeceras de seguridad, descargas | Contener reglas de negocio |
 | `cruce/proceso.py` | Las 3 reglas de negocio como **funciones puras** (consultas DuckDB) | Importar Flask ni leer archivos |
 | `cruce/motor.py` | DuckDB en memoria (comprimida) por sesión y `Tabla`: tabla/vista con orden `_fila` que se usa como un DataFrame sin traer millones de filas a Python | Conocer las reglas |
-| `cruce/lectura.py` | Excel/CSV en memoria → tabla de texto con encabezados en MAYÚSCULAS | Decidir qué columnas importan |
-| `cruce/exportar.py` | Tabla → bytes `.xlsx`/`.csv` en memoria | Escribir a disco |
-| `cruce/sesion.py` | Estado por persona en memoria, vence a los 30 min, borra en cascada | Conocer HTTP |
+| `cruce/lectura.py` | Excel/CSV/SQL → Tabla de texto con encabezados en MAYÚSCULAS (los CSV grandes, por partes de un millón de filas) | Decidir qué columnas importan |
+| `cruce/exportar.py` | Tabla → `.xlsx`/`.csv` por tramos (a memoria en el navegador, directo al archivo elegido en escritorio) | Conocer las reglas |
+| `cruce/sesion.py` | Estado por persona; navegador: se borra a las **72 h sin uso** (hilo de limpieza); escritorio: al cerrar. Borra en cascada | Conocer HTTP |
 | `cruce/municipios.py` | Agrupa la base final por régimen, municipio e IPS y arma los archivos por prestador (nombres de archivo) | Leer o escribir archivos |
 | `cruce/sqlserver.py` | Lectura de tablas desde SQL Server (solo SELECT, nombres validados) → la misma tabla de texto que un archivo | Conocer Flask ni guardar claves |
 | `cruce/acceso.py` | Quién usa la app: usuario del equipo, clave compartida o usuario de Windows | Conocer las rutas |
@@ -110,12 +110,13 @@ flowchart LR
 | `servidor.py` | Arranque con waitress y variables de entorno (modo navegador) | Tener rutas |
 | `escritorio.py` | Ventana propia, diálogos del sistema para abrir/guardar, servidor interno con llave | Tener reglas |
 | `templates/` `static/` | Pantallas en HTML + CSS, **sin JavaScript** | Calcular nada |
-| `tests/` | 43 pruebas con datos ficticios | Usar datos reales |
+| `tests/` | 65 pruebas con datos ficticios | Usar datos reales |
 
 **Decisiones clave y por qué**
 - *Flask + HTML en el servidor, sin JS:* lo usa una analista desde el navegador sin instalar nada; menos piezas y más fácil de asegurar con un equipo de tres.
 - *Capas con dependencias en un solo sentido* (`app.py → cruce/`, nunca al revés): la lógica se prueba sin servidor y se puede cambiar la fuente de datos (p. ej. SQL Server) tocando solo `lectura.py`.
-- *Sin persistencia:* todo vive en memoria; menos copias de datos de salud = menos riesgo.
+- *Sin persistencia:* nada queda guardado al terminar. En el navegador todo vive en memoria; la aplicación de escritorio se apoya en una carpeta privada que se borra al cerrar. Menos copias de datos de salud = menos riesgo.
+- *DuckDB en vez de pandas para los datos:* con 6 a 20 millones de afiliados pandas necesita decenas de GB de RAM. DuckDB trabaja con columnas comprimidas y por partes. Las reglas siguen siendo funciones puras, escritas en SQL.
 - *Reglas como datos (CSV + pantalla):* los contratos cambian casi cada mes.
 - *Un solo proceso con varios hilos:* el estado de cada persona vive en la memoria del proceso (no usar varios *workers*).
 - *Columnas internas con prefijo `_` (`_k`, `_tabla`, `_estado`):* un error real (`KeyError: 'ESTADO_BDUA'`) mostró que la base nacional puede traer columnas con el mismo nombre que las de salida.
@@ -138,7 +139,7 @@ flowchart LR
 4. **Nombres:** `snake_case`; dominio en español (`cruzar`, `reglas_ips`), términos técnicos universales en inglés; nombres que dicen *qué es* (`por_corregir`, no `df2`); constantes con nombre, sin números mágicos.
 5. **Tipos y docstrings** en funciones públicas; el comentario explica el **porqué**, no el qué.
 6. **Datos externos no confiables:** leer todo como texto (no se pierden ceros: `05`, `001`), normalizar al entrar, validar columnas y decir cuál falta, tolerar duplicados y vacíos, usar columnas internas con prefijo `_`.
-7. **pandas:** vectorizar (nada de `iterrows` sobre 400 000 filas), `.loc` para asignar, `reset_index(drop=True)` al devolver.
+7. **Datos grandes (DuckDB):** nunca traer una tabla completa a Python (`Tabla.df()` es solo para tablas pequeñas y pruebas); usar `len()`, `head()`, `contar_por()` y `lotes()`. Cada tabla lleva `_fila` y todo resultado se ordena por ella. Nombres de columna con `q()`, valores con `lit()`/`lista_lit()`: **nunca** pegar texto del usuario en el SQL. Columnas internas con prefijo `_`/`__`. Para comprobar un cambio: las salidas deben quedar idénticas a las de antes con los datos ficticios (ver sección 8).
 8. **Errores:** excepciones específicas; `except Exception` solo en el borde (subida de archivos) y convertido en mensaje comprensible; **mensajes y registros sin datos personales**.
 9. **Configuración y secretos:** variables de entorno (`CRUCE_HOST`, `CRUCE_PUERTO`, `CRUCE_CLAVE`, `CRUCE_USUARIO`); valores por defecto seguros; nunca claves en el código.
 10. **Seguridad:** Jinja con autoescape (no `|safe` con datos), nada de `eval`/`pickle`, validar entradas del usuario, claves con `secrets.compare_digest`.
@@ -157,23 +158,32 @@ flowchart LR
 ---
 
 ## 7. Seguridad y privacidad
-- **Sin persistencia:** los archivos subidos se leen en memoria (no se crean temporales), el estado vive en la sesión de cada persona y se borra con *Limpiar*, a los **30 minutos sin uso** o al apagar. Lo descargado se genera al momento.
+- **Sin persistencia:** los datos de cada persona viven en su propia base DuckDB de la sesión y se borran con *Limpiar*.
+  - **Navegador:** se borran a las **72 horas sin uso**. Un hilo revisa cada 5 minutos, así que se borran aunque nadie vuelva a entrar. Se configura con `CRUCE_INACTIVIDAD_HORAS`.
+  - **Escritorio:** no vencen por tiempo; se borran al cerrar la ventana. La carpeta de trabajo privada también se borra al cerrar, y al abrir si quedó algo de un apagado forzado.
+  - Lo descargado se genera al momento.
+- **Escritorio:** el servidor interno escucha solo en `127.0.0.1`, en un puerto al azar, y exige una llave de un solo uso que solo conoce la ventana. Otro programa o usuario del mismo equipo no puede entrar aunque encuentre el puerto.
+- **SQL dentro de la aplicación:** los nombres de columna van entre comillas con `q()` y los valores escapados con `lit()`. Las pruebas cubren columnas con nombres «raros» (`_K`, `ESTADO_BDUA`).
+- **Redirecciones:** solo hacia páginas de la misma aplicación; un `Referer` externo se ignora.
+- **Archivos del ZIP:** los nombres se limpian (sin `/`, `\`, `..` ni caracteres de control) para que nada pueda salirse de su carpeta al descomprimir.
+- **Excel generado:** el texto nunca se convierte en fórmula ni en enlace (`strings_to_formulas=False`).
+- **Recomendación pendiente (CSV):** si un dato de origen empieza por `=`, `+`, `-` o `@`, Excel puede tomarlo como fórmula al abrir el CSV. Hoy los datos se exportan tal cual vienen, para no alterarlos. Si el área lo pide, se puede anteponer un apóstrofo a esos valores.
 - **Cabeceras:** CSP `default-src 'none'` (sin scripts ni recursos externos), `Cache-Control: no-store`, `nosniff`, `Referrer-Policy: no-referrer`. Cookie `sid` `HttpOnly` + `SameSite=Strict`.
 - **Acceso:** escucha solo en `127.0.0.1` por defecto; si se abre a la red, **definir `CRUCE_CLAVE`** o usar el usuario de Windows (sección 9). Sin HTTPS los datos viajan sin cifrar por la red interna → TI debe poner HTTPS delante.
 - **Documentos enmascarados** en pantalla (`12••••••89`).
 - **Repositorio:** `.gitignore` bloquea `.xlsx`, `.csv`, `.sql`, `.zip`, `.env`, `.pem`; solo se permiten `datos/*.csv` (reglas) y `datos_prueba_ficticios/*.xlsx` (inventados: documentos que empiezan por 9000/8000 y apellido `FICTICIO`). Antes de cada push: `git status` y revisar qué se sube.
 - Si se sube algo sensible por error: avisar de inmediato, no apilar commits, limpiar el historial (`git filter-repo`), rotar secretos e informar a Coosalud.
-- **Claves de SQL:** nunca se guardan en la sesión ni en disco, ni se muestran; con autenticación de Windows no hay clave. Los nombres de bases y tablas se validan (solo letras, números y `_`) y las tablas se eligen de las que el servidor listó.
-- **Pendiente:** roles por usuario, HTTPS, límites de memoria, registro de uso sin datos personales.
+- **Claves de SQL:** nunca se guardan en la sesión ni en disco, ni se muestran (los errores no arrastran la excepción original, que podría traer la cadena de conexión); con autenticación de Windows no hay clave. Los nombres de bases y tablas se validan (solo letras, números y `_`) y las tablas se eligen de las que el servidor listó.
+- **Pendiente:** roles por usuario, HTTPS en modo servidor, registro de uso sin datos personales.
 
 ---
 
 ## 8. Pruebas
 ```bash
-python -m pytest              # 43 pruebas (~25 s)
+python -m pytest              # 65 pruebas (~25 s)
 python -m pytest -k ips       # solo las de IPS
 ```
-`tests/test_cruce.py` prueba la **lógica** directamente (cruce, IPS, documentos, celulares, vencimiento de sesiones, regresión de columnas) y `tests/test_web.py` recorre los **5 pasos** con el cliente de Flask (pasos bloqueados en orden, máscara, cabeceras, que **no queden archivos temporales**, 4 descargas × 2 formatos, reglas, clave, archivo dañado, CSV con columnas faltantes). Las cifras esperadas (654 filas, 522 en la base, 492 cruzan, 350 IPS correctas, 65 por corregir, 517 en la base final…) salen de un cálculo independiente sobre los datos ficticios.
+`tests/test_sesion.py` prueba cuánto duran los datos (72 h en el navegador, sin límite en escritorio). `tests/test_escritorio.py` prueba la app de escritorio: la llave, abrir y guardar archivos, Excel en varias hojas y la carpeta de trabajo. `tests/test_acceso_sql.py` prueba el acceso y SQL Server. `tests/test_cruce.py` prueba la **lógica** directamente (cruce, IPS, documentos, celulares, vencimiento de sesiones, regresión de columnas) y `tests/test_web.py` recorre los **5 pasos** con el cliente de Flask (pasos bloqueados en orden, máscara, cabeceras, que **no queden archivos temporales**, 4 descargas × 2 formatos, reglas, clave, archivo dañado, CSV con columnas faltantes). Las cifras esperadas (654 filas, 522 en la base, 492 cruzan, 350 IPS correctas, 65 por corregir, 517 en la base final…) salen de un cálculo independiente sobre los datos ficticios.
 
 ---
 
@@ -188,6 +198,7 @@ Objetivo: la analista abre `https://servidor-interno:puerto` desde su equipo, si
 |---|---|---|
 | `CRUCE_HOST` | `127.0.0.1` | `0.0.0.0` abre a toda la red (solo con clave) |
 | `CRUCE_PUERTO` | `8080` | Puerto |
+| `CRUCE_INACTIVIDAD_HORAS` | `72` | Horas sin uso tras las que se borran los datos de una sesión (solo navegador) |
 | `CRUCE_USUARIO` / `CRUCE_CLAVE` | `cruce` / vacío | Con clave, la app pide usuario y clave |
 | `CRUCE_AUTH_WINDOWS` | vacío | `1` = el usuario lo informa el servidor web de la empresa (ver abajo) |
 | `CRUCE_CABECERA_USUARIO` | `X-Remote-User` | Cabecera con el usuario (también se lee `REMOTE_USER`) |
@@ -218,11 +229,6 @@ Paso 1 → «Leer directamente desde SQL Server». Indique el servidor y una sol
 - Solo se ejecutan `SELECT * FROM [base].[esquema].[tabla]` y la consulta al catálogo `sys.tables`/`sys.schemas`, sin filtros de nombre ni fecha. Se muestran todas las tablas visibles para el usuario en la base seleccionada, para elegir manualmente la nacional y BDUA. La conexión se abre con `ApplicationIntent=ReadOnly` y sin tiempo de espera, para permitir consultas sobre bases grandes.
 - **No probado contra el SQL Server real** (no hubo acceso). Las pruebas usan una base SQLite en memoria que imita al servidor. Antes de usarlo: probar con una tabla pequeña y comparar contra los archivos (mismo número de filas y misma cifra de cruce).
 - Si la aplicación corre como servicio, «su usuario de Windows» es el de la cuenta del servicio, no el de cada persona: en ese caso conviene una cuenta de servicio de solo lectura.
-
----|---|---|
-| `CRUCE_HOST` | `127.0.0.1` | `0.0.0.0` abre a toda la red (solo con clave) |
-| `CRUCE_PUERTO` | `8080` | Puerto |
-| `CRUCE_USUARIO` / `CRUCE_CLAVE` | `cruce` / vacío | Con clave, la app pide usuario y clave |
 
 ---
 
@@ -311,7 +317,8 @@ Después: invitar a los compañeros (*Settings → Collaborators*) y a las profe
 | "Faltan columnas: X" | La columna cambió de nombre | Revisar los encabezados; ver sección 3 |
 | "No se pudo leer el archivo" | Archivo dañado, con contraseña o formato no admitido | Guardar de nuevo como `.xlsx` o `.csv` |
 | No abre desde otro equipo | `CRUCE_HOST=127.0.0.1` o firewall | `CRUCE_HOST=0.0.0.0` + `CRUCE_CLAVE` + abrir el puerto interno |
-| La sesión se cerró sola | 30 minutos sin uso | Volver a cargar los archivos |
+| La sesión se cerró sola (navegador) | 72 horas sin uso | Volver a cargar los archivos |
+| «El equipo se quedó sin memoria» | Archivo muy grande para la RAM en modo navegador | Usar la aplicación de escritorio (se apoya en disco) o cerrar otros programas |
 | Lento con Excel grande | Leer/escribir Excel es lento | Usar CSV |
 
 ## Aplicación de escritorio y archivos grandes
@@ -330,14 +337,35 @@ Después: invitar a los compañeros (*Settings → Collaborators*) y a las profe
 | Documentos y contactos | 5 s |
 | Exportar la base final (7 millones de filas, CSV de 3,6 GB) | 13 s |
 
-La RAM máxima fue de **4,4 GB**; se recomienda un equipo con 16 GB. Para millones de filas, **use CSV**, que sale en segundos. Excel escribe unas 6.000 filas por segundo y, pasadas 1.048.576 filas, sigue en las hojas «Datos 2», «Datos 3»… La pantalla del paso 5 propone CSV automáticamente cuando hay más de 200.000 afiliados.
+La RAM máxima fue de **4,4 GB** (todo en memoria).
 
-**Privacidad:** DuckDB no usa archivos temporales: si falta memoria, la operación falla con un mensaje. Con `CRUCE_TEMP_DIR=<carpeta>` se le permite apoyarse en disco. Al exportar CSV o Excel grandes se escriben partes de apoyo **junto al archivo de destino** y se borran al terminar. La ventana usa modo privado (sin caché) y el servidor interno solo atiende a la ventana: escucha en 127.0.0.1, en un puerto al azar, y pide una llave de un solo uso. Al cerrar la ventana, todo desaparece.
+**Equipos de 8 GB y hasta 20 millones de afiliados.** La aplicación de escritorio limita la memoria de DuckDB a ~25 % de la RAM del equipo (entre 1,5 y 8 GB) y, cuando no alcanza, se apoya en una **carpeta de trabajo privada del usuario**:
+- Windows: `%LOCALAPPDATA%\CruceCoosalud\trabajo`
+- Mac: `~/Library/Caches/CruceCoosalud/trabajo`
+- Linux: `~/.cache/CruceCoosalud/trabajo`
+
+Esa carpeta se borra al cerrar la aplicación, y también al abrirla si quedó algo de un apagado forzado. Medido con **20 millones** de filas × 37 columnas (CSV de 9,9 GB) y la memoria de DuckDB limitada a 2 GB, como en un equipo de 8 GB:
+
+| Paso | Tiempo |
+|---|---|
+| Leer la base nacional | 1 min 51 s |
+| Leer 4 tablas BDUA (18,8 millones de filas) | 5 s |
+| Cruce con BDUA | 47 s |
+| IPS, documentos y contactos | 12 s |
+| Agrupar por municipio y prestador | 22 s |
+| Exportar la base final (14 millones de filas, CSV de 6,9 GB) | 33 s |
+| **Total** | **≈ 4 minutos** |
+
+La RAM del proceso llegó como máximo a **3 GB**. La carpeta de trabajo llegó a **4,3 GB**, menos de la mitad del CSV de entrada. Con `CRUCE_SOLO_MEMORIA=1` no se escribe nada en disco, pero se necesita mucha más RAM. Para millones de filas, **use CSV**, que sale en segundos. Excel escribe unas 6.000 filas por segundo y, pasadas 1.048.576 filas, sigue en las hojas «Datos 2», «Datos 3»… La pantalla del paso 5 propone CSV automáticamente cuando hay más de 200.000 afiliados.
+
+**Privacidad:** en modo navegador DuckDB trabaja solo en memoria: si falta memoria, la operación falla con un mensaje. La aplicación de escritorio usa la carpeta de trabajo privada que se explicó arriba y la borra al cerrar. Al exportar CSV o Excel grandes se escriben partes de apoyo **junto al archivo de destino** y se borran al terminar. La ventana usa modo privado (sin caché) y el servidor interno solo atiende a la ventana: escucha en 127.0.0.1, en un puerto al azar, y pide una llave de un solo uso. Al cerrar la ventana, todo desaparece.
 
 | Variable | Uso |
 |---|---|
-| `CRUCE_MEMORIA` | Límite de RAM para DuckDB, p. ej. `12GB` (por defecto ~80 % de la RAM) |
-| `CRUCE_TEMP_DIR` | Carpeta en la que DuckDB puede apoyarse si falta RAM (por defecto ninguna) |
+| `CRUCE_MEMORIA` | Límite de RAM para DuckDB, p. ej. `4GB` (escritorio: ~25 % de la RAM; navegador: ~80 %) |
+| `CRUCE_CARPETA_TRABAJO` | Carpeta de apoyo en disco (escritorio: la carpeta privada indicada arriba; navegador: ninguna) |
+| `CRUCE_SOLO_MEMORIA` | `1` = la aplicación de escritorio no usa disco |
+| `CRUCE_HILOS` | Núcleos que usa DuckDB (menos = menos memoria a la vez) |
 | `CRUCE_MAX_SUBIDA_GB` | Tamaño máximo de un archivo subido en modo navegador (por defecto 4) |
 
 **Armar el ejecutable** (carpeta `dist/CruceCoosalud/` con `CruceCoosalud.exe`):
