@@ -27,7 +27,8 @@
   <div class="wrap">
     <p class="privacy"><b>Los datos se procesan solo en la memoria de este servidor.</b> No se guardan en disco ni en
       una base de datos, no salen a internet y desaparecen al pulsar «Limpiar todos los datos», tras 30 minutos sin uso
-      o al apagar el servidor. Solo se crea un archivo cuando usted pulsa «Descargar».</p>
+      o al apagar el servidor. Solo se crea un archivo cuando usted pulsa «Descargar», y solo salen del equipo cuando
+      usted envía un correo.</p>
     <nav class="steps" aria-label="Pasos">
       {% for k, nombre in PASOS %}<a href="{{ url_for('paso', n=k) }}"
         class="{{ 'off' if k > s.paso_max }}{{ ' done' if k < s.paso_max }}" {% if k==n %} aria-current="step" {% endif

@@ -1,0 +1,32 @@
+{% extends "base.html" %}{% block contenido %}
+<h2>Vista previa {{ 'de todos los correos' if todos else 'del correo' }}</h2>
+<p class="lead">Forma de envío: <b>{{ forma }}</b>{% if remitente and aj.forma == 'smtp' %}, desde {{ remitente }}{% endif %}.
+  Adjuntos en {{ 'CSV' if aj.formato == 'csv' else 'Excel' }}{{ ', comprimidos en un ZIP por correo' if aj.zip }}.
+  <a href="{{ url_for('correo') }}#forma">Cambiar</a></p>
+{% if aj.forma == 'smtp' and not con_clave %}<div class="msg err">Falta la clave de la cuenta de correo:
+  <a href="{{ url_for('correo') }}#forma">escríbala aquí</a> antes de enviar.</div>{% endif %}
+<form method="post" action="{{ url_for('correo_enviar') }}">
+  {% for c in correos %}
+  <details class="mun" {{ 'open' if correos|length == 1 }}>
+    <summary><label class="row" style="display:inline-flex"><input type="checkbox" name="id" value="{{ c.id }}"
+          {{ 'checked' if not c.problema and not (todos and c.enviado) }} {{ 'disabled' if c.problema }}>
+        <b>{{ c.municipio }}</b></label>
+      <span class="muted">· {{ c.regimenes|join(' y ') }} · {{ c.archivos|length }} archivo{{ '' if c.archivos|length == 1 else 's' }}
+        · {{ fmt(c.afiliados) }} afiliados ·
+        {% if c.problema %}<span style="color:var(--bad)">{{ c.problema }}</span>{% else %}para {{ c.para|join('; ') }}{% endif %}
+        {% if c.enviado %}· <span style="color:var(--ok)">ya {{ c.enviado.ESTADO|lower }} a las {{ c.enviado.FECHA[11:16] }}</span>{% endif %}</span></summary>
+    <div class="tw" style="padding:10px">
+      <p><b>Para:</b> {{ c.para|join('; ') or '—' }}{% if c.cc %}<br><b>CC:</b> {{ c.cc|join('; ') }}{% endif %}<br>
+        <b>Asunto:</b> {{ c.asunto }}</p>
+      <pre style="white-space:pre-wrap;font-family:inherit;margin:0 0 10px">{{ c.cuerpo }}</pre>
+      <p class="muted"><b>Adjuntos:</b>{% for a in c.archivos %}<br>{{ a.nombre }}.{{ aj.formato }} ({{ fmt(a.afiliados) }}){% endfor %}</p>
+    </div>
+  </details>{% endfor %}
+  <div class="row" style="margin-top:16px">
+    <button class="btn" type="submit">{{ 'Descargar los borradores marcados' if aj.forma == 'eml' else 'Dejar los marcados en Borradores de Outlook' if aj.forma == 'outlook_borrador' else 'Enviar los marcados' }}</button>
+    <a class="btn sec" href="{{ url_for('correo') }}">Cancelar</a>
+  </div>
+  <p class="muted">Solo se envían los marcados. {% if todos %}Los que ya se enviaron en esta sesión salen sin marcar para
+    no repetirlos.{% endif %} Envíe la información solo a destinatarios autorizados (Ley 1581 de 2012).</p>
+</form>
+{% endblock %}

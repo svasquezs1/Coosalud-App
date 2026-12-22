@@ -14,6 +14,7 @@ import pandas as pd
 from flask import (Flask, Request, Response, abort, g, redirect, render_template, request, url_for)
 
 from cruce import config as C
+from cruce import correo as E
 from cruce import proceso as P
 from cruce.exportar import a_archivo, a_bytes, escribir_csv, escribir_xlsx
 from cruce import municipios as M
@@ -610,14 +611,19 @@ def _municipios(s: Sesion) -> list[dict]:
     por_carpeta: dict[str, dict] = {}
     g_ = M.agrupar(s.r4.final, s.reglas_ips, s.prestadores)
     for r in g_.itertuples():
-        c = por_carpeta.setdefault(r.NOMBRE_MUNICIPIO, dict(nombre=r.NOMBRE_MUNICIPIO, afiliados=0, archivos=[]))
+        c = por_carpeta.setdefault(r.NOMBRE_MUNICIPIO, dict(nombre=r.NOMBRE_MUNICIPIO, dep=r.DEPARTAMENTO, mun=r.MUNICIPIO, afiliados=0, archivos=[]))
         c["afiliados"] += int(r.AFILIADOS)
-        c["archivos"].append(dict(nombre=r.ARCHIVO, afiliados=int(r.AFILIADOS), ruta="descargar_municipio",
+        c["archivos"].append(dict(nombre=r.ARCHIVO, afiliados=int(r.AFILIADOS), ruta="descargar_municipio", reg=r.REGIMEN,
                                   params=dict(reg=r.REGIMEN, dep=r.DEPARTAMENTO, mun=r.MUNICIPIO, ips=r.IPS)))
     for r in M.prestadores(s.r4.final, s.prestadores, s.reglas_ips).itertuples():
-        c = por_carpeta.setdefault(r.CARPETA, dict(nombre=r.CARPETA, afiliados=0, archivos=[]))
+        reglas = [d for d in s.prestadores if M.limpiar_nombre(d["archivo"]) == r.ARCHIVO]
+        muns = sorted({(str(d["dep"]).strip().zfill(2), str(d["mun"]).strip().zfill(3)) for d in reglas})
+        regs = {str(d.get("reg", "*")).strip().upper() or "*" for d in reglas}
+        dep, mun = muns[0] if len(muns) == 1 else ("", "")
+        c = por_carpeta.setdefault(r.CARPETA, dict(nombre=r.CARPETA, dep=dep, mun=mun, afiliados=0, archivos=[]))
         c["afiliados"] += int(r.AFILIADOS)
-        c["archivos"].append(dict(nombre=r.ARCHIVO, afiliados=int(r.AFILIADOS), ruta="descargar_prestador", params=dict(archivo=r.ARCHIVO)))
+        c["archivos"].append(dict(nombre=r.ARCHIVO, afiliados=int(r.AFILIADOS), ruta="descargar_prestador",
+                                  reg=regs.pop() if len(regs) == 1 else "*", params=dict(archivo=r.ARCHIVO)))
     return sorted(por_carpeta.values(), key=lambda m: m["nombre"])
 
 
@@ -716,6 +722,301 @@ def descargar_zip():
     buf = io.BytesIO()
     escribir(buf)
     return _descarga(buf.getvalue(), "application/zip", nombre)
+
+
+# ------------------------------------------------------------------ paso 5: envío por correo a cada municipio
+FORMAS_ENVIO = {"outlook": "Outlook de escritorio: se envía y queda en «Elementos enviados» (sin clave)",
+                "outlook_borrador": "Outlook de escritorio: se deja en «Borradores» para revisarlo y enviarlo desde Outlook",
+                "smtp": "Cuenta de Outlook / Office 365 por SMTP (usuario y clave)",
+                "eml": "Borradores para abrir en Outlook (archivos .eml): se descargan y se envían desde Outlook"}
+
+
+def _carpeta_correo():
+    return E.carpeta_config(g.usuario if ACCESO.windows else None)
+
+
+def _ajustes(s: Sesion) -> dict:
+    """Plantilla, forma de envío y conexión. La primera vez se leen de este equipo (lo último que se guardó)."""
+    if s.contactos is None:
+        contactos, guardado = E.cargar_config(_carpeta_correo())
+        s.contactos = contactos or []
+        s.correo = {"asunto": E.ASUNTO_POR_DEFECTO, "mensaje": E.MENSAJE_POR_DEFECTO,
+                    "forma": "outlook" if E.outlook_disponible() else "eml", "formato": "xlsx", "zip": False,
+                    **E.SMTP_POR_DEFECTO, **guardado}
+        if s.correo["forma"] not in FORMAS_ENVIO:
+            s.correo["forma"] = "smtp"
+    return s.correo
+
+
+def _guardar_en_equipo(s: Sesion) -> None:
+    try:
+        E.guardar_config(_carpeta_correo(), s.contactos, s.correo)
+    except OSError as e:
+        avisar("err", f"Se guardó para esta sesión, pero no en el equipo ({e}).")
+
+
+def _clave(s: Sesion) -> str:
+    return s.clave_smtp or os.environ.get("CRUCE_SMTP_CLAVE", "")
+
+
+def _correos(s: Sesion) -> list[dict]:
+    """Un correo por municipio con todos sus archivos (p. ej. Amalfi subsidiado y contributivo). Si la libreta tiene
+    un contacto distinto por régimen, ese municipio sale en un correo por contacto."""
+    aj = _ajustes(s)
+    enviados = {e["ID"]: e for e in s.envios if e.get("OK")}
+    salida = []
+    for carpeta in _municipios(s):
+        grupos: dict[str, tuple[dict | None, list]] = {}
+        for a in carpeta["archivos"]:
+            c = E.buscar_contacto(s.contactos, carpeta["dep"], carpeta["mun"], carpeta["nombre"], a["reg"])
+            clave = f"{carpeta['nombre']}|{c['reg'] if c else '-'}"
+            grupos.setdefault(clave, (c, []))[1].append(a)
+        for id_, (c, archivos) in grupos.items():
+            regs = sorted({a["reg"] for a in archivos if a["reg"] != "*"}) or ["Todos"]
+            nombres = [a["nombre"] for a in archivos]
+            afiliados = sum(a["afiliados"] for a in archivos)
+            campos = E.campos_del_correo(carpeta["nombre"], carpeta["dep"], regs, nombres, afiliados)
+            para, malos = E.lista_correos(c["para"] if c else "")
+            cc, malos_cc = E.lista_correos(c["cc"] if c else "")
+            problema = (f"Correo no válido: {', '.join(malos + malos_cc)}" if malos or malos_cc else
+                        "No tiene correo en la libreta" if not para else None)
+            salida.append(dict(id=id_, municipio=carpeta["nombre"], dep=carpeta["dep"], mun=carpeta["mun"], regimenes=regs,
+                               archivos=archivos, afiliados=afiliados, para=para, cc=cc, problema=problema,
+                               asunto=E.una_linea(E.rellenar((c and c["asunto"]) or aj["asunto"], campos)),
+                               cuerpo=E.rellenar((c and c["mensaje"]) or aj["mensaje"], campos),
+                               enviado=enviados.get(id_)))
+    return salida
+
+
+def _tabla_de_archivo(s: Sesion, a: dict):
+    p = a["params"]
+    if a["ruta"] == "descargar_municipio":
+        return M.filas_del_archivo(s.r4.final, p["reg"], p["dep"], p["mun"], p["ips"])
+    return M.filas_del_prestador(s.r4.final, s.prestadores, p["archivo"])
+
+
+def _adjuntos(s: Sesion, correo: dict, formato: str, comprimir: bool) -> list[tuple[str, bytes, str]]:
+    archivos = []
+    for a in correo["archivos"]:
+        tabla = _tabla_de_archivo(s, a)
+        try:
+            datos, mime = a_bytes(_con_nombre(tabla, s), formato)
+        finally:
+            tabla.borrar()
+        archivos.append((f"{a['nombre']}.{formato}", datos, mime))
+    if not comprimir:
+        return archivos
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for nombre, datos, _ in archivos:
+            z.writestr(nombre, datos)
+    nombre = M.limpiar_nombre(f"{correo['municipio']} {' '.join(correo['regimenes'])} {dt.date.today().isoformat()}")
+    return [(f"{nombre}.zip", buf.getvalue(), "application/zip")]
+
+
+def _remitente(aj: dict) -> str:
+    return (aj.get("remitente") or aj.get("usuario") or "").strip()
+
+
+@app.get("/paso/5/correo")
+@requiere_paso(5)
+def correo():
+    s: Sesion = g.s
+    aj = _ajustes(s)
+    correos = _correos(s)
+    con_libreta = {(c["dep"], c["mun"]) for c in s.contactos if c["mun"]} | {E.normalizar(c["nombre"]) for c in s.contactos if not c["mun"]}
+    faltantes = [E.contacto(m["dep"], m["mun"], m["nombre"]) for m in _municipios(s)
+                 if (m["dep"], m["mun"]) not in con_libreta and E.normalizar(m["nombre"]) not in con_libreta]
+    registro = list(reversed(E.leer_registro(_carpeta_correo())))[:200]
+    return render_template("correo.html", n=5, aj=aj, formas=FORMAS_ENVIO, outlook=E.outlook_disponible(), campos=E.CAMPOS,
+                           correos=correos, listos=sum(1 for c in correos if not c["problema"]), faltantes=faltantes,
+                           con_clave=bool(_clave(s)), registro=registro, carpeta=str(_carpeta_correo()))
+
+
+@app.post("/paso/5/correo/ajustes")
+@requiere_paso(5)
+def correo_ajustes():
+    s: Sesion = g.s; aj = _ajustes(s); f = request.form; accion = f.get("accion", "guardar")
+    if accion == "restablecer":
+        aj.update(asunto=E.ASUNTO_POR_DEFECTO, mensaje=E.MENSAJE_POR_DEFECTO)
+        _guardar_en_equipo(s); avisar("ok", "Se restableció el mensaje inicial.")
+        return redirect(url_for("correo") + "#plantilla")
+    aj["asunto"] = E.una_linea(f.get("asunto", aj["asunto"])) or E.ASUNTO_POR_DEFECTO
+    aj["mensaje"] = f.get("mensaje", aj["mensaje"]).replace("\r\n", "\n").strip() or E.MENSAJE_POR_DEFECTO
+    aj["forma"] = f.get("forma") if f.get("forma") in FORMAS_ENVIO else aj["forma"]
+    aj["formato"] = "csv" if f.get("formato") == "csv" else "xlsx"
+    aj["zip"] = f.get("zip") == "1"
+    for k in ("host", "usuario", "remitente"):
+        aj[k] = f.get(k, aj.get(k, "")).strip()
+    try:
+        aj["puerto"] = int(f.get("puerto") or aj.get("puerto") or 587)
+    except ValueError:
+        aj["puerto"] = 587
+    if f.get("clave"):
+        s.clave_smtp = f.get("clave")         # solo en la memoria de la sesión
+    if f.get("olvidar_clave"):
+        s.clave_smtp = ""
+    _guardar_en_equipo(s)
+    if accion == "probar":
+        try:
+            if aj["forma"] == "smtp":
+                with E.EnviadorSMTP(aj["host"], aj["puerto"], aj["usuario"], _clave(s)):
+                    pass
+            elif aj["forma"].startswith("outlook"):
+                with E.EnviadorOutlook():
+                    pass
+            avisar("ok", "La conexión funciona.")
+        except E.ErrorEnvio as e:
+            avisar("err", str(e))
+    else:
+        avisar("ok", "Se guardaron el mensaje y la forma de envío.")
+    return redirect(url_for("correo") + "#forma")
+
+
+@app.post("/paso/5/correo/contactos")
+@requiere_paso(5)
+def correo_contactos():
+    s: Sesion = g.s; _ajustes(s); f = request.form; accion = f.get("accion", "guardar")
+    if accion == "importar":
+        try:
+            archivo = request.files.get("csv_contactos")
+            t, _ = leer_tabla(archivo.filename, archivo.read())
+            nuevos = E.contactos_desde_filas(t.to_dict("records"))
+            if not nuevos:
+                raise ValueError("no trae filas con MUNICIPIO o NOMBRE")
+            s.contactos = nuevos; avisar("ok", f"Se cargaron {len(nuevos)} contactos.")
+        except Exception as e:
+            avisar("err", f"No se pudo cargar la libreta: {e}")
+            return redirect(url_for("correo") + "#libreta")
+    else:
+        campos = ("dep", "mun", "nombre", "reg", "para", "cc", "asunto", "mensaje")
+        filas = zip(*(f.getlist(f"c_{k}") for k in campos))
+        contactos = [E.contacto(*fila) for fila in filas]
+        quitar = int(accion.split(":")[1]) if accion.startswith("quitar:") and accion.split(":")[1].isdigit() else None
+        s.contactos = [c for i, c in enumerate(contactos) if i != quitar and (c["mun"] or c["nombre"])
+                       and (c["para"] or c["cc"] or c["asunto"] or c["mensaje"])]
+        if accion == "agregar":
+            s.contactos.append(E.contacto())
+        malos = [x for c in s.contactos for x in E.lista_correos(c["para"])[1] + E.lista_correos(c["cc"])[1]]
+        avisar("err" if malos else "ok", f"Revise estos correos: {', '.join(malos)}" if malos else "Se guardó la libreta de contactos.")
+    _guardar_en_equipo(s)
+    return redirect(url_for("correo") + "#libreta")
+
+
+@app.get("/contactos_municipios.csv")
+@requiere_paso(5)
+def contactos_csv():
+    _ajustes(g.s)
+    return _descarga(E.contactos_a_csv(g.s.contactos), "text/csv; charset=utf-8", "contactos_municipios.csv")
+
+
+@app.get("/registro_envios.csv")
+@requiere_paso(5)
+def registro_csv():
+    return _descarga(E.registro_a_csv(E.leer_registro(_carpeta_correo())), "text/csv; charset=utf-8", "registro_envios.csv")
+
+
+@app.get("/paso/5/correo/revisar")
+@requiere_paso(5)
+def correo_revisar():
+    """Vista previa antes de enviar: de un municipio (o un correo) o de todos, con casillas para elegir cuáles salen."""
+    s: Sesion = g.s; aj = _ajustes(s)
+    correos = _correos(s)
+    if request.args.get("id"):
+        correos = [c for c in correos if c["id"] == request.args["id"]]
+    elif request.args.get("municipio"):
+        correos = [c for c in correos if c["municipio"] == request.args["municipio"]]
+    if not correos:
+        abort(404)
+    return render_template("correo_revisar.html", n=5, aj=aj, correos=correos, forma=FORMAS_ENVIO[aj["forma"]],
+                           remitente=_remitente(aj), con_clave=bool(_clave(s)), todos=not request.args)
+
+
+@app.post("/paso/5/correo/enviar")
+@requiere_paso(5)
+def correo_enviar():
+    s: Sesion = g.s; aj = _ajustes(s)
+    elegidos = set(request.form.getlist("id"))
+    correos = [c for c in _correos(s) if c["id"] in elegidos and not c["problema"]]
+    if not correos:
+        avisar("err", "No hay correos listos para enviar: marque al menos uno que tenga correo de destino.")
+        return redirect(_volver(url_for("correo")))
+    forma, formato, comprimir = aj["forma"], aj["formato"], bool(aj["zip"])
+    limite = E.MAX_MB_POR_DEFECTO
+    filas, borradores = [], []
+    ahora = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    def anotar(c, estado, detalle="", ok=False):
+        filas.append(dict(FECHA=ahora, MUNICIPIO=c["municipio"], REGIMEN=" y ".join(c["regimenes"]), PARA="; ".join(c["para"]),
+                          CC="; ".join(c["cc"]), ASUNTO=c["asunto"], ARCHIVOS=len(c["archivos"]), AFILIADOS=c["afiliados"],
+                          FORMA=FORMAS_ENVIO[forma].split(":")[0] if forma != "outlook_borrador" else "Outlook (borrador)",
+                          ESTADO=estado, DETALLE=detalle, ID=c["id"], OK=ok))
+
+    try:
+        if forma == "smtp":
+            enviador = E.EnviadorSMTP(aj["host"], aj["puerto"], aj["usuario"], _clave(s))
+        elif forma.startswith("outlook"):
+            enviador = E.EnviadorOutlook(borrador=forma == "outlook_borrador",
+                                         carpeta_apoyo=os.environ.get("CRUCE_CARPETA_TRABAJO") or None)
+        else:
+            enviador = None
+        with (enviador or _nada()) as e:
+            for c in correos:
+                try:
+                    adjuntos = _adjuntos(s, c, formato, comprimir)
+                    if E.peso_mb(adjuntos) > limite:
+                        anotar(c, "No enviado", f"Los adjuntos pesan {E.peso_mb(adjuntos):.1f} MB y el límite es {limite:g} MB. "
+                                                "Pruebe con CSV y «Comprimir en ZIP», o compártalo por OneDrive.")
+                        continue
+                    msg = E.armar_mensaje(_remitente(aj), c["para"], c["cc"], c["asunto"], c["cuerpo"], adjuntos,
+                                          borrador=e is None, nombre_remitente="")
+                    if e is None:
+                        borradores.append((M.limpiar_nombre(f"{c['municipio']} {' '.join(c['regimenes'])}") + ".eml", msg.as_bytes()))
+                        anotar(c, "Borrador .eml descargado", ok=True)
+                    else:
+                        anotar(c, e.enviar(msg), ok=True)
+                except E.ErrorEnvio as err:
+                    anotar(c, "Error", str(err))
+    except E.ErrorEnvio as err:
+        avisar("err", str(err))
+        return redirect(_volver(url_for("correo")))
+    finally:
+        if filas:
+            s.envios.extend(filas)
+            E.anotar_registro(_carpeta_correo(), filas)
+
+    bien = sum(1 for f_ in filas if f_["OK"])
+    malos = len(filas) - bien
+    avisar("err" if malos else "ok", f"Listo: {bien} de {len(filas)} correo(s) " +
+           ("descargados como borrador" if forma == "eml" else "en Borradores de Outlook" if forma == "outlook_borrador" else "enviados") +
+           (f"; {malos} con problema (vea el registro abajo)." if malos else "."))
+    if borradores:
+        if len(borradores) == 1:
+            nombre, datos = borradores[0]
+        else:
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+                for nombre_, datos_ in borradores:
+                    z.writestr(nombre_, datos_)
+            nombre, datos = f"correos_por_municipio_{dt.date.today().isoformat()}.zip", buf.getvalue()
+        if ESCRITORIO["guardar"]:
+            ruta = ESCRITORIO["guardar"](nombre)
+            if ruta:
+                with open(ruta, "wb") as f_:
+                    f_.write(datos)
+                avisar("ok", f"Borradores guardados en {ruta}. Ábralos con doble clic en Outlook y pulse Enviar.")
+            return redirect(url_for("correo") + "#registro")
+        return _descarga(datos, "message/rfc822" if nombre.endswith(".eml") else "application/zip", nombre)
+    return redirect(url_for("correo") + "#registro")
+
+
+class _nada:
+    """Sin conexión (borradores .eml)."""
+    def __enter__(self):
+        return None
+
+    def __exit__(self, *_):
+        return False
 
 
 COLUMNAS_PRESTADORES = ["ARCHIVO", "DEPARTAMENTO", "MUNICIPIO", "REGIMEN", "IPS_INCLUIDAS", "INCLUIR_SIN_IPS", "IPS_FORZADA", "ADICIONAL", "NOTA"]

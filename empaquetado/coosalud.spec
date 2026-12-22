@@ -12,6 +12,8 @@ binarios, ocultos = [], ["waitress", "xlsxwriter", "openpyxl", "fsspec"]
 for paquete in ("duckdb", "pyarrow", "python_calamine", "webview"):
     d, b, h = collect_all(paquete)
     datos += d; binarios += b; ocultos += h
+if sys.platform == "win32":      # envío por correo con el Outlook del equipo (cruce/correo.py)
+    ocultos += ["win32com.client", "pythoncom", "pywintypes"]
 
 a = Analysis([str(RAIZ / "escritorio.py")], pathex=[str(RAIZ)], datas=datos, binaries=binarios, hiddenimports=ocultos,
              excludes=["tkinter", "matplotlib", "IPython", "pytest"])
@@ -20,4 +22,5 @@ exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="CruceCoosalud", conso
           icon=None, upx=False)
 coll = COLLECT(exe, a.binaries, a.datas, name="CruceCoosalud", upx=False)
 if sys.platform == "darwin":
-    app = BUNDLE(coll, name="CruceCoosalud.app", bundle_identifier="co.coosalud.cruce")
+    app = BUNDLE(coll, name="CruceCoosalud.app", bundle_identifier="co.coosalud.cruce",
+                 info_plist={"NSAppleEventsUsageDescription": "Para enviar los archivos por correo con su Outlook."})

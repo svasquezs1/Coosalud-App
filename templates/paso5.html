@@ -36,6 +36,7 @@
       <option value="csv" {{ 'selected' if grande else '' }}>CSV</option>
     </select></label>
   <button class="btn" type="submit">Descargar todo (ZIP)</button>
+  <a class="btn sec" href="{{ url_for('correo') }}">Enviar por correo a los municipios</a>
   <span class="muted">{{ fmt(municipios|length) }} municipios · {{ fmt(n_archivos) }} archivos</span>
 </form>
 {% for m in municipios %}
@@ -49,6 +50,8 @@
       <a class="mini" style="text-decoration:none;padding:3px 9px"
         href="{{ url_for(a.ruta, formato='csv', **a.params) }}">CSV</a></span>
   </div>{% endfor %}
+  <div class="row" style="margin:6px 0"><a class="mini" style="text-decoration:none;padding:3px 9px"
+      href="{{ url_for('correo_revisar', municipio=m.nombre) }}">Enviar por correo a {{ m.nombre }}</a></div>
 </details>{% endfor %}
 {% else %}<p class="muted">Sin afiliados en la base final.</p>{% endif %}
 <details id="prestadores" class="mun" style="margin-top:14px">

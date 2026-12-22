@@ -21,6 +21,7 @@ Proyecto académico EAFIT (Sistemas de Información, 2026-2) con Coosalud EPS. E
 | Ver qué está hecho y qué falta | [10. Estado y backlog](#10-estado-del-proyecto-y-backlog) |
 | Subirlo a GitHub (privado) | [11. Subir a GitHub](#11-subir-a-github-de-forma-privada) |
 | Resolver un error | [12. Problemas frecuentes](#12-problemas-frecuentes) |
+| Enviar los archivos por correo a cada municipio | [Envío por correo](#envío-por-correo-a-cada-municipio) |
 
 ---
 
@@ -54,7 +55,7 @@ Para probar: en el paso 1 suba los cinco archivos de `datos_prueba_ficticios/` (
 | **2. Cruce con BDUA** | Depura repetidos; muestra cuántos cruzan, cuáles **no** cruzan y qué no vigentes sí aparecen en BDUA. Llaves a elegir (una, dos o las tres): tipo y número (por defecto), solo número y `AFL_ID_BDUA` | Ejecutar cruce |
 | **3. IPS por municipio** | Compara la IPS de cada afiliado con la regla de su municipio y régimen. Las reglas se agregan, editan, quitan, importan/exportan en CSV | Revisar IPS |
 | **4. Documentos y contactos** | Revisa edad vs. tipo de documento (a una fecha de referencia) y separa a quienes tienen celular/correo válidos | Revisar documentos y contactos |
-| **5. Resumen y descargas** | 9 archivos en Excel o CSV, más un archivo por régimen, municipio e IPS (`BD SUBSIDIADO - ABEJORRAL <IPS>`), uno a uno o todos en un ZIP | Descargar |
+| **5. Resumen y descargas** | 9 archivos en Excel o CSV, más un archivo por régimen, municipio e IPS (`BD SUBSIDIADO - ABEJORRAL <IPS>`), uno a uno o todos en un ZIP | Descargar · Enviar por correo a los municipios |
 
 Siempre disponibles: **Ocultar/Mostrar documentos** (por defecto salen enmascarados) y **Limpiar todos los datos** (púlselo al terminar). Los pasos van en orden y, si cambia algo de un paso, **se borran los resultados de los siguientes** a propósito.
 
@@ -174,6 +175,7 @@ flowchart LR
 - **Repositorio:** `.gitignore` bloquea `.xlsx`, `.csv`, `.sql`, `.zip`, `.env`, `.pem`; solo se permiten `datos/*.csv` (reglas) y `datos_prueba_ficticios/*.xlsx` (inventados: documentos que empiezan por 9000/8000 y apellido `FICTICIO`). Antes de cada push: `git status` y revisar qué se sube.
 - Si se sube algo sensible por error: avisar de inmediato, no apilar commits, limpiar el historial (`git filter-repo`), rotar secretos e informar a Coosalud.
 - **Claves de SQL:** nunca se guardan en la sesión ni en disco, ni se muestran (los errores no arrastran la excepción original, que podría traer la cadena de conexión); con autenticación de Windows no hay clave. Los nombres de bases y tablas se validan (solo letras, números y `_`) y las tablas se eligen de las que el servidor listó.
+- **Correo:** la clave de la cuenta de correo solo vive en la memoria de la sesión (o en `CRUCE_SMTP_CLAVE`); nunca se escribe en disco. La conexión SMTP siempre va cifrada (STARTTLS o SSL con certificado verificado). El asunto no admite saltos de línea (no se pueden colar cabeceras). Se envía solo lo que la persona marca en la vista previa, y el registro de envíos no guarda datos de afiliados.
 - **Pendiente:** roles por usuario, HTTPS en modo servidor, registro de uso sin datos personales.
 
 ---
@@ -394,3 +396,31 @@ desde el paso 5 («Archivos por prestador: cambiar la tabla»): se descarga, se 
 | `ADICIONAL` | `SI` = se entrega además de los archivos por municipio e IPS; `NO` = los reemplaza en ese régimen y municipio. |
 
 Un afiliado puede estar en más de un archivo (igual que hoy), pero nunca dos veces en el mismo.
+
+
+## Envío por correo a cada municipio
+
+En el paso 5, **«Enviar por correo a los municipios»** abre una pantalla con todo lo necesario:
+
+1. **Libreta de contactos.** Una fila por municipio: departamento, municipio (código DANE), nombre, régimen (`*` = los dos), correo(s) en «Para» y «CC» separados por `;`, y, si hace falta, un asunto y un mensaje propios. Los municipios del ciclo que aún no tienen correo aparecen al final, listos para llenar. Se puede descargar en CSV, editar en Excel y volver a cargar. Si un municipio tiene un contacto para subsidiado y otro para contributivo, se ponen dos filas y sale un correo para cada uno.
+2. **Mensaje.** Un asunto y un mensaje para todos, con campos que se llenan solos: `{municipio}`, `{regimen}`, `{fecha}`, `{afiliados}`, `{n_archivos}`, `{archivos}` y `{departamento}`. El asunto y el mensaje propios de la libreta reemplazan a los generales para ese municipio.
+3. **Vista previa y envío.** «Revisar y enviar a todos» muestra cada correo (para, CC, asunto, texto y adjuntos) con una casilla; solo se envían los marcados. Desde la lista de cada municipio del paso 5 también se puede enviar a uno solo. Cada correo lleva todos los archivos del municipio (p. ej. Amalfi subsidiado y contributivo), en Excel o CSV y, si se quiere, comprimidos en un ZIP.
+4. **Registro.** Cada envío queda con fecha, municipio, destinatarios, archivos, forma y resultado. Se ve en la pantalla y se descarga en CSV.
+
+**Formas de envío**
+
+| Forma | Cuándo usarla |
+|---|---|
+| **Outlook de escritorio** (recomendada) | Usa el Outlook abierto en el equipo, sin clave: los correos salen de su cuenta y quedan en «Elementos enviados», o se dejan en «Borradores» para revisarlos. **Windows:** Outlook clásico (el «nuevo Outlook» de Windows no deja que otro programa lo use). **Mac:** Outlook heredado; en Outlook, desactive «Nuevo Outlook», porque Microsoft canceló AppleScript en el nuevo. La primera vez el Mac pide permiso para que la aplicación (o Terminal) use Outlook: pulse «Aceptar»; si lo negó, se activa en Configuración del Sistema > Privacidad y seguridad > Automatización. |
+| **Cuenta de Outlook / Office 365 por SMTP** | `smtp.office365.com`, puerto `587`, su correo y su clave. Desde finales de diciembre de 2026 Microsoft apaga por defecto el «SMTP autenticado» en Office 365, así que TI debe activarlo para el buzón; con verificación en dos pasos se usa una contraseña de aplicación. El botón «Guardar y probar la conexión» lo comprueba sin enviar nada. |
+| **Borradores .eml** | Cualquier equipo. Descarga un archivo `.eml` por correo (o un ZIP con todos). Con doble clic se abren en Outlook como correo nuevo, con los adjuntos, y se pulsa Enviar. |
+
+**Qué se guarda en el equipo.** Para no escribirlo cada mes, la libreta (`contactos_municipios.csv`), el mensaje y los datos de conexión **sin la clave** (`correo.json`) y el registro (`registro_envios.csv`) se guardan en `~/.cruce_coosalud` (o en `CRUCE_CARPETA_CONFIG`; en el servidor con usuario de Windows, una subcarpeta por persona). Ninguno tiene datos de afiliados.
+
+| Variable | Por defecto | Para qué |
+|---|---|---|
+| `CRUCE_CARPETA_CONFIG` | `~/.cruce_coosalud` | Dónde se guardan la libreta, el mensaje y el registro |
+| `CRUCE_SMTP_CLAVE` | vacío | Clave de la cuenta SMTP si no se quiere escribir en pantalla |
+| `CRUCE_CORREO_MAX_MB` | `20` | Peso máximo de los adjuntos de un correo; si se pasa, ese correo no sale y se explica en el registro |
+
+> Envíe los archivos solo a destinatarios autorizados (Ley 1581 de 2012). Para municipios muy grandes, use CSV con «Comprimir en ZIP».
