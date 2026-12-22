@@ -1,0 +1,5 @@
+{% extends "base.html" %}{% from "_macros.html" import icono %}
+{% block titulo %}{{ x.titulo }}{% endblock %}
+{% block bajada %}Puede volver y seguir trabajando.{% endblock %}
+{% block ayuda %}Cuando algo falla, aquí ve qué pasó y cómo seguir. Si se repite, copie el detalle y envíelo a TI.{% endblock %}
+{% block contenido %}{% include "_error.html" %}{% endblock %}

@@ -1,6 +1,6 @@
 {% extends "base.html" %}{% from "_macros.html" import icono %}
-{% block titulo %}Revise antes de enviar{% endblock %}
-{% block bajada %}{% if todos %}Marque los municipios a los que quiere enviar.{% else %}Así saldrá el correo.{% endif %}{% endblock %}
+{% block titulo %}{{ 'Correos que no salieron' if reintentar else 'Revise antes de enviar' }}{% endblock %}
+{% block bajada %}{% if reintentar %}Corrija la causa y envíelos otra vez. Los demás ya salieron y no se repiten.{% elif todos %}Marque los municipios a los que quiere enviar.{% else %}Así saldrá el correo.{% endif %}{% endblock %}
 {% block ayuda %}Solo se envían los marcados. {% if todos %}Los que ya se enviaron en esta sesión salen sin marcar para no repetirlos.{% endif %} Pulse «Ver el correo» para leerlo completo
 antes de enviarlo.{% endblock %}
 {% block contenido %}
@@ -13,6 +13,7 @@ antes de enviarlo.{% endblock %}
         <span class="quien"><b>{{ c.municipio }}</b><span class="nota">{% if c.problema %}<span class="mal">{{ c.problema }}</span>{% else %}{{ c.para|join('; ') }}{% endif %}
           {% if c.enviado %}· <span class="bien">ya {{ c.enviado.ESTADO|lower }} a las {{ c.enviado.FECHA[11:16] }}</span>{% endif %}</span></span></label>
       <button class="btn sec con-js" type="button" data-abre="ver-{{ loop.index }}" aria-expanded="{{ 'true' if correos|length == 1 else 'false' }}">Ver el correo{{ icono('flecha') }}</button></div>
+    {% if c.fallo %}<p class="nota ojo">El último intento falló: {{ c.fallo.DETALLE }}</p>{% endif %}
     <div class="vista {{ 'plegado' if correos|length > 1 }}" id="ver-{{ loop.index }}">
       {% if c.cc %}<p class="nota">CC: {{ c.cc|join('; ') }}</p>{% endif %}<b>{{ c.asunto }}</b>
       <div class="cuerpo-correo">{{ c.cuerpo }}</div>

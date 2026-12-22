@@ -14,6 +14,7 @@ def iniciar(app):
     print(f"Cruce de afiliados en http://{host if host != '0.0.0.0' else 'localhost'}:{puerto}  (Ctrl+C para cerrar)")
     try:
         from waitress import serve
+        # Tope de 1 GB por envío: la pantalla lo avisa antes de subir (LIMITE_SUBIDA en app.py).
         # Los umbrales altos evitan que waitress use archivos temporales en disco para envíos grandes.
         serve(app, host=host, port=puerto, threads=4, max_request_body_size=1024 ** 3,
               inbuf_overflow=1024 ** 3, outbuf_overflow=1024 ** 3)

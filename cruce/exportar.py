@@ -92,6 +92,21 @@ def a_bytes(df, formato: str = "xlsx") -> tuple[bytes, str]:
     return buf.getvalue(), MIME["xlsx"]
 
 
+def escribir_completo(ruta: str, escribir) -> None:
+    """``escribir(ruta_de_apoyo)`` trabaja sobre un archivo aparte que solo al final toma el nombre elegido: si algo falla
+    no queda un archivo incompleto que parezca bueno, y el que ya hubiera con ese nombre se conserva."""
+    apoyo = f"{ruta}.incompleto"
+    try:
+        escribir(apoyo)
+        os.replace(apoyo, ruta)
+    except BaseException:
+        try:
+            os.remove(apoyo)
+        except OSError:
+            pass
+        raise
+
+
 def a_archivo(df, ruta: str, formato: str = "xlsx") -> None:
     """Escribe directo en la ruta elegida (aplicación de escritorio). Para CSV de una Tabla usa la exportación de DuckDB,
     que escribe millones de filas en segundos."""

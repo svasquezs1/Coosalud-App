@@ -184,6 +184,10 @@ class EnviadorSMTP:
     def __enter__(self):
         if not self.host or not self.usuario or not self.clave:
             raise ErrorEnvio("Falta el servidor, el usuario o la clave de la cuenta de correo.")
+        self._conectar()
+        return self
+
+    def _conectar(self) -> None:
         contexto = ssl.create_default_context()
         try:
             if self.puerto == 465:
@@ -193,7 +197,16 @@ class EnviadorSMTP:
                 self._smtp.ehlo()
                 self._smtp.starttls(context=contexto)
                 self._smtp.ehlo()
+        except (OSError, smtplib.SMTPException, ValueError, OverflowError) as e:      # ValueError: nombre de servidor mal escrito
+            self._cerrar()
+            raise ErrorEnvio(f"No se pudo conectar con {self.host}:{self.puerto}. Revise el servidor, el puerto y la red. "
+                             f"Detalle: {_detalle(e)}") from e
+        try:
             self._smtp.login(self.usuario, self.clave)
+        except UnicodeError:
+            self._cerrar()
+            raise ErrorEnvio("El correo o la clave tiene una «ñ», una tilde u otro carácter que este tipo de envío no admite. Cambie la clave, "
+                             "o envíe con el Outlook de escritorio o los borradores .eml.") from None      # el error original trae la clave
         except smtplib.SMTPAuthenticationError as e:
             self._cerrar()
             raise ErrorEnvio("El servidor rechazó el usuario o la clave. En Outlook / Office 365 el área de TI debe tener "
@@ -202,16 +215,20 @@ class EnviadorSMTP:
                              f"Detalle: {_detalle(e)}") from e
         except (OSError, smtplib.SMTPException) as e:
             self._cerrar()
-            raise ErrorEnvio(f"No se pudo conectar con {self.host}:{self.puerto}. Revise el servidor, el puerto y la red. "
-                             f"Detalle: {_detalle(e)}") from e
-        return self
+            raise ErrorEnvio(f"El servidor {self.host} no dejó iniciar sesión. Detalle: {_detalle(e)}") from e
 
     def enviar(self, mensaje: EmailMessage) -> str:
+        if self._smtp is None:                # la conexión se cortó en el correo anterior: se abre otra para este
+            self._conectar()
         try:
-            self._smtp.send_message(mensaje)
-        except (OSError, smtplib.SMTPException) as e:
+            rechazados = self._smtp.send_message(mensaje)
+        except (smtplib.SMTPServerDisconnected, OSError) as e:
+            self._cerrar()
+            raise ErrorEnvio("Se cortó la conexión con el servidor mientras se enviaba. Revise en «Enviados» de su correo si alcanzó a "
+                             f"salir antes de repetirlo. Detalle: {_detalle(e)}") from e
+        except (smtplib.SMTPException, ValueError) as e:
             raise ErrorEnvio(f"El servidor no aceptó el correo: {_detalle(e)}") from e
-        return "Enviado"
+        return f"Enviado en parte (el servidor no aceptó: {', '.join(rechazados)})" if rechazados else "Enviado"
 
     def _cerrar(self):
         if self._smtp is not None:
@@ -315,15 +332,15 @@ class EnviadorOutlook:
         return "En Borradores de Outlook" if self.borrador else "Enviado"
 
     def _enviar_windows(self, mensaje: EmailMessage, rutas: list[str]) -> None:
-        correo = self._app.CreateItem(0)
-        correo.To = "; ".join(_direcciones(mensaje["To"]))
-        if mensaje["Cc"]:
-            correo.CC = "; ".join(_direcciones(mensaje["Cc"]))
-        correo.Subject = str(mensaje["Subject"])
-        correo.Body = mensaje.get_body(("plain",)).get_content()
-        for ruta in rutas:
-            correo.Attachments.Add(ruta)
         try:
+            correo = self._app.CreateItem(0)
+            correo.To = "; ".join(_direcciones(mensaje["To"]))
+            if mensaje["Cc"]:
+                correo.CC = "; ".join(_direcciones(mensaje["Cc"]))
+            correo.Subject = str(mensaje["Subject"])
+            correo.Body = mensaje.get_body(("plain",)).get_content()
+            for ruta in rutas:
+                correo.Attachments.Add(ruta)
             if self.borrador:
                 correo.Save()
             else:
@@ -338,8 +355,11 @@ class EnviadorOutlook:
         args += [f"file:{r}" for r in rutas]
         try:
             r = subprocess.run(["osascript", "-", *args], input=_APPLESCRIPT, capture_output=True, text=True, timeout=180)
-        except (OSError, subprocess.TimeoutExpired) as e:
-            raise ErrorEnvio(f"Outlook no respondió: {_detalle(e)}") from e
+        except subprocess.TimeoutExpired:      # su texto trae los argumentos (destinatarios y mensaje): no se muestra
+            raise ErrorEnvio("Outlook no respondió en 3 minutos. Mire si Outlook tiene una ventana esperando respuesta y revise «Elementos "
+                             "enviados» antes de repetir el correo.") from None
+        except OSError as e:
+            raise ErrorEnvio(f"No se pudo usar Outlook: {_detalle(e)}") from e
         if r.returncode != 0:
             error = (r.stderr or r.stdout or "").strip()
             if "-1743" in error:
@@ -421,8 +441,9 @@ def guardar_modo(carpeta: Path, modo: str) -> None:
         pass
 
 
-def anotar_registro(carpeta: Path, filas: list[dict]) -> None:
-    """Agrega los envíos al registro del equipo (registro_envios.csv). Si no se puede escribir, el envío no falla."""
+def anotar_registro(carpeta: Path, filas: list[dict]) -> bool:
+    """Agrega los envíos al registro del equipo (registro_envios.csv). Si no se puede escribir, el envío no falla:
+    devuelve False para avisarle a la persona."""
     try:
         carpeta.mkdir(parents=True, exist_ok=True)
         ruta = carpeta / "registro_envios.csv"
@@ -432,8 +453,9 @@ def anotar_registro(carpeta: Path, filas: list[dict]) -> None:
             if nuevo:
                 w.writeheader()
             w.writerows(filas)
+        return True
     except OSError:
-        pass
+        return False
 
 
 def leer_registro(carpeta: Path) -> list[dict]:
