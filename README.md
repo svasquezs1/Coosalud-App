@@ -56,9 +56,11 @@ Para probar: en el paso 1 suba los cinco archivos de `datos_prueba_ficticios/` (
 | **3. IPS por municipio** | Compara la IPS de cada afiliado con la regla de su municipio y régimen. Las reglas se agregan, editan, quitan, importan/exportan en CSV | Revisar IPS |
 | **4. Documentos y contactos** | Revisa edad vs. tipo de documento (a una fecha de referencia) y separa a quienes tienen celular/correo válidos | Revisar documentos y contactos |
 | **5. Resumen** | Indicadores del ciclo y afiliados por IPS | Continuar a descargas y envíos |
-| **6. Descargas y envíos** | 9 archivos en Excel o CSV, más un archivo por régimen, municipio e IPS (`BD SUBSIDIADO - ABEJORRAL <IPS>`), uno a uno o todos en un ZIP. Tabla de correos por municipio (editable ahí mismo), mensaje del correo, vista previa, envío y registro | Descargar · Guardar correos · Revisar y enviar |
+| **6. Descargas y envíos** | 9 archivos en Excel o CSV, más un archivo por régimen, municipio e IPS (`BD SUBSIDIADO - ABEJORRAL <IPS>`), uno a uno o todos en un ZIP. Cuatro partes: **Descargas**, **Correos** (uno por municipio), **Mensaje** (con vista previa) y **Enviados** | Descargar · Revisar y enviar |
 
-Siempre disponibles: **Ocultar/Mostrar documentos** (por defecto salen enmascarados) y **Limpiar todos los datos** (púlselo al terminar). Los pasos van en orden y, si cambia algo de un paso, **se borran los resultados de los siguientes** a propósito.
+**Cómo está organizada la pantalla.** A la izquierda van los seis pasos, con un chulo en los que ya terminó. Cada paso muestra solo lo principal; los detalles (reglas, listas de afiliados, todos los números, ayuda en «¿Cómo funciona?») están cerrados y se abren con un clic. Las zonas donde se cargan o se descargan archivos tienen fondo gris.
+
+Arriba, en cualquier paso: **Ver cédulas / Ocultar cédulas** (por defecto salen enmascaradas; cambia todas las listas y usted queda en el mismo punto de la pantalla), **Modo oscuro / Modo claro** (se recuerda para la próxima vez) y **Opciones → Limpiar todos los datos** (púlselo al terminar). Los pasos van en orden y, si cambia algo de un paso, **se borran los resultados de los siguientes** a propósito.
 
 ---
 
@@ -111,7 +113,7 @@ flowchart LR
 | `cruce/config.py` | Constantes y carga de reglas y alias por defecto | Tener reglas incrustadas |
 | `servidor.py` | Arranque con waitress y variables de entorno (modo navegador) | Tener rutas |
 | `escritorio.py` | Ventana propia, diálogos del sistema para abrir/guardar, servidor interno con llave | Tener reglas |
-| `templates/` `static/` | Pantallas en HTML + CSS, **sin JavaScript** | Calcular nada |
+| `templates/` `static/` | Pantallas en HTML + CSS. `static/app.js` solo agrega comodidad (pestañas, conservar la posición, guardar solo): **sin él todo sigue funcionando** | Calcular nada |
 | `tests/` | 65 pruebas con datos ficticios | Usar datos reales |
 
 **Decisiones clave y por qué**
@@ -183,10 +185,10 @@ flowchart LR
 
 ## 8. Pruebas
 ```bash
-python -m pytest              # 65 pruebas (~25 s)
+python -m pytest              # 81 pruebas (~40 s)
 python -m pytest -k ips       # solo las de IPS
 ```
-`tests/test_sesion.py` prueba cuánto duran los datos (72 h en el navegador, sin límite en escritorio). `tests/test_escritorio.py` prueba la app de escritorio: la llave, abrir y guardar archivos, Excel en varias hojas y la carpeta de trabajo. `tests/test_acceso_sql.py` prueba el acceso y SQL Server. `tests/test_cruce.py` prueba la **lógica** directamente (cruce, IPS, documentos, celulares, vencimiento de sesiones, regresión de columnas) y `tests/test_web.py` recorre los **5 pasos** con el cliente de Flask (pasos bloqueados en orden, máscara, cabeceras, que **no queden archivos temporales**, 4 descargas × 2 formatos, reglas, clave, archivo dañado, CSV con columnas faltantes). Las cifras esperadas (654 filas, 522 en la base, 492 cruzan, 350 IPS correctas, 65 por corregir, 517 en la base final…) salen de un cálculo independiente sobre los datos ficticios.
+`tests/test_sesion.py` prueba cuánto duran los datos (72 h en el navegador, sin límite en escritorio). `tests/test_escritorio.py` prueba la app de escritorio: la llave, abrir y guardar archivos, Excel en varias hojas y la carpeta de trabajo. `tests/test_acceso_sql.py` prueba el acceso y SQL Server. `tests/test_cruce.py` prueba la **lógica** directamente (cruce, IPS, documentos, celulares, vencimiento de sesiones, regresión de columnas) y `tests/test_web.py` recorre los **6 pasos** con el cliente de Flask (pasos bloqueados en orden, máscara, cabeceras, que **no queden archivos temporales**, 4 descargas × 2 formatos, reglas, clave, archivo dañado, CSV con columnas faltantes). Las cifras esperadas (654 filas, 522 en la base, 492 cruzan, 350 IPS correctas, 65 por corregir, 517 en la base final…) salen de un cálculo independiente sobre los datos ficticios.
 
 ---
 
@@ -385,7 +387,7 @@ La RAM del proceso llegó como máximo a **3 GB**. La carpeta de trabajo llegó 
 Las consultas del área no arman un archivo por código de IPS, sino por **prestador y servicio** (por ejemplo «Recuperación», «P Y M»,
 «Droguería»). Algunos incluyen a todo el régimen contributivo, otros a los afiliados sin IPS y Promedan cambia la IPS.
 Esa lógica está en `datos/archivos_prestadores.csv` (Caucasia, El Bagre, Nechí, Quibdó, Zaragoza y Promedan) y se puede cambiar
-desde el paso 6 («Archivos por prestador: cambiar la tabla»): se descarga, se edita en Excel y se vuelve a cargar.
+desde el paso 6 («Descargas → Archivos por prestador»): se descarga, se edita en Excel y se vuelve a cargar.
 
 | Columna | Qué significa |
 |---|---|
@@ -401,12 +403,12 @@ Un afiliado puede estar en más de un archivo (igual que hoy), pero nunca dos ve
 
 ## Envío por correo a cada municipio
 
-En el paso **6. Descargas y envíos**, la parte «Envíos por correo» tiene todo a la vista:
+En el paso **6. Descargas y envíos**, las partes «Correos», «Mensaje» y «Enviados» tienen todo para el envío:
 
-1. **Tabla de correos por municipio.** Se edita ahí mismo y se guarda con «Guardar correos». Una fila por municipio: departamento, municipio (código DANE), nombre, régimen (`*` = los dos), correo(s) en «Para» y «CC» separados por `;`, y, si hace falta, un asunto y un mensaje propios. Los municipios del ciclo que aún no tienen correo aparecen al final, listos para llenar. Se puede descargar en CSV, editar en Excel y volver a cargar. Si un municipio tiene un contacto para subsidiado y otro para contributivo, se ponen dos filas y sale un correo para cada uno.
-2. **Mensaje.** Un asunto y un mensaje para todos, con campos que se llenan solos: `{municipio}`, `{regimen}`, `{fecha}`, `{afiliados}`, `{n_archivos}`, `{archivos}` y `{departamento}`. El asunto y el mensaje propios de la libreta reemplazan a los generales para ese municipio.
-3. **Vista previa y envío.** «Revisar y enviar a todos» muestra cada correo (para, CC, asunto, texto y adjuntos) con una casilla; solo se envían los marcados. Con «Ver y enviar» en la fila de un municipio, o desde su lista de archivos, también se puede enviar a uno solo. Cada correo lleva todos los archivos del municipio (p. ej. Amalfi subsidiado y contributivo), en Excel o CSV y, si se quiere, comprimidos en un ZIP.
-4. **Registro.** Cada envío queda con fecha, municipio, destinatarios, archivos, forma y resultado. Se ve en la pantalla y se descarga en CSV.
+1. **Correos.** Una fila por municipio del ciclo: se escribe el correo y se guarda solo. Varios correos se separan con `;`. En «Más» están la copia (CC), el régimen y, si hace falta, un asunto y un mensaje solo para ese municipio. Se puede filtrar por los que faltan y los que están listos. En «Libreta de correos» se descarga en CSV, se edita en Excel y se vuelve a cargar. Si un municipio tiene un contacto para subsidiado y otro para contributivo, use «Agregar otro contacto»: sale un correo para cada uno.
+2. **Mensaje.** Un asunto y un mensaje para todos, con la vista previa al lado y campos que se llenan solos: `{municipio}`, `{regimen}`, `{fecha}`, `{afiliados}`, `{n_archivos}`, `{archivos}` y `{departamento}`. El asunto y el mensaje propios de la libreta reemplazan a los generales para ese municipio.
+3. **Vista previa y envío.** «Revisar y enviar» muestra cada correo (para, CC, asunto, texto y adjuntos) con una casilla; solo se envían los marcados. Con «Ver y enviar solo este» en «Más», o «Enviar por correo a…» desde sus archivos, también se puede enviar a uno solo. Cada correo lleva todos los archivos del municipio (p. ej. Amalfi subsidiado y contributivo), en Excel o CSV y, si se quiere, comprimidos en un ZIP.
+4. **Registro.** Cada envío queda con fecha, municipio, destinatarios, archivos, forma y resultado. Se ve en «Enviados» y se descarga en CSV.
 
 **Formas de envío**
 
@@ -416,7 +418,7 @@ En el paso **6. Descargas y envíos**, la parte «Envíos por correo» tiene tod
 | **Cuenta de Outlook / Office 365 por SMTP** | `smtp.office365.com`, puerto `587`, su correo y su clave. Desde finales de diciembre de 2026 Microsoft apaga por defecto el «SMTP autenticado» en Office 365, así que TI debe activarlo para el buzón; con verificación en dos pasos se usa una contraseña de aplicación. El botón «Guardar y probar la conexión» lo comprueba sin enviar nada. |
 | **Borradores .eml** | Cualquier equipo. Descarga un archivo `.eml` por correo (o un ZIP con todos). Con doble clic se abren en Outlook como correo nuevo, con los adjuntos, y se pulsa Enviar. |
 
-**Qué se guarda en el equipo.** Para no escribirlo cada mes, la libreta (`contactos_municipios.csv`), el mensaje y los datos de conexión **sin la clave** (`correo.json`) y el registro (`registro_envios.csv`) se guardan en `~/.cruce_coosalud` (o en `CRUCE_CARPETA_CONFIG`; en el servidor con usuario de Windows, una subcarpeta por persona). Ninguno tiene datos de afiliados.
+**Qué se guarda en el equipo.** Para no escribirlo cada mes, la libreta (`contactos_municipios.csv`), el modo claro u oscuro de la aplicación de escritorio (`modo.json`), el mensaje y los datos de conexión **sin la clave** (`correo.json`) y el registro (`registro_envios.csv`) se guardan en `~/.cruce_coosalud` (o en `CRUCE_CARPETA_CONFIG`; en el servidor con usuario de Windows, una subcarpeta por persona). Ninguno tiene datos de afiliados.
 
 | Variable | Por defecto | Para qué |
 |---|---|---|

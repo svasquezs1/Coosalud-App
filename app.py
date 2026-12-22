@@ -11,7 +11,7 @@ from functools import wraps
 from urllib.parse import quote
 
 import pandas as pd
-from flask import (Flask, Request, Response, abort, g, redirect, render_template, request, url_for)
+from flask import (Flask, Request, Response, abort, g, jsonify, redirect, render_template, request, url_for)
 
 from cruce import config as C
 from cruce import correo as E
@@ -107,10 +107,12 @@ def despues(resp):
         duracion = sesion_mod.INACTIVIDAD_SEGUNDOS or None
         resp.set_cookie("sid", g.sid, max_age=duracion, httponly=True, samesite="Strict", secure=request.is_secure)
     resp.headers["Cache-Control"] = "no-store"
-    resp.headers["Content-Security-Policy"] = ("default-src 'none'; style-src 'self'; style-src-attr 'unsafe-inline'; "
+    resp.headers["Content-Security-Policy"] = ("default-src 'none'; style-src 'self'; style-src-attr 'unsafe-inline'; script-src 'self'; connect-src 'self'; "
                                                "img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
     resp.headers["X-Content-Type-Options"] = "nosniff"
-    resp.headers["Referrer-Policy"] = "no-referrer"
+    # Dentro de la aplicación se envía la página de origen (así «Ver cédulas» y las descargas vuelven a donde estaba la
+    # persona, ver _volver); hacia cualquier otro sitio no se envía nada.
+    resp.headers["Referrer-Policy"] = "same-origin"
     return resp
 
 
@@ -140,11 +142,18 @@ def vista(df, columnas: list[tuple[str, str]], limite: int = 100) -> dict:
 app.jinja_env.globals.update(fmt=fmt, pct=pct, vista=vista, PASOS=PASOS)
 
 
+def _modo() -> str:
+    """Modo claro u oscuro que eligió la persona. En el navegador lo recuerda una cookie; la ventana de escritorio no
+    guarda cookies entre un uso y otro, así que ahí se lee de la carpeta de configuración del equipo."""
+    modo = request.cookies.get("modo") or (E.leer_modo(_carpeta_correo()) if ESCRITORIO["abrir"] else "")
+    return modo if modo in ("claro", "oscuro") else "claro"
+
+
 @app.context_processor
 def contexto():
     s = getattr(g, "s", None)
     return {"s": s, "mensaje": _pop_mensaje(), "usuario": getattr(g, "usuario", None), "escritorio": bool(ESCRITORIO["abrir"]),
-            "grande": bool(s is not None and s.r4 is not None and s.r4.final_n > FILAS_EXCEL_RAPIDO)}
+            "modo": _modo(), "grande": bool(s is not None and s.r4 is not None and s.r4.final_n > FILAS_EXCEL_RAPIDO)}
 
 def _pop_mensaje():
     if not hasattr(g, "s"):
@@ -459,7 +468,7 @@ def alias_columnas():
 def alias_csv():
     df = pd.DataFrame([{"NOMBRE_EN_EL_ARCHIVO": a["origen"], "NOMBRE_EN_LA_APLICACION": a["destino"], "NOTA": ""} for a in g.s.alias])
     datos, mime = a_bytes(df, "csv")
-    return Response(datos, mimetype=mime, headers={"Content-Disposition": "attachment; filename=nombres_de_columnas.csv"})
+    return _descarga(datos, mime, "nombres_de_columnas.csv")
 
 
 # ------------------------------------------------------------------ paso 2
@@ -538,7 +547,7 @@ def reglas_csv():
     df = pd.DataFrame([{"DEPARTAMENTO": r["dep"], "MUNICIPIO": r["city"], "REGIMEN": r["reg"], "IPS_POR_DEFECTO": r["ips"],
                         "OTRAS_IPS_PERMITIDAS": r["alt"], "NOMBRE": r["nombre"]} for r in g.s.reglas_ips])
     datos, mime = a_bytes(df, "csv")
-    return Response(datos, mimetype=mime, headers={"Content-Disposition": "attachment; filename=reglas_IPS.csv"})
+    return _descarga(datos, mime, "reglas_IPS.csv")
 
 
 # ------------------------------------------------------------------ paso 4
@@ -654,6 +663,13 @@ def _entregar(tabla, formato: str, nombre: str) -> Response:
 
 
 def _descarga(datos: bytes, mime: str, nombre: str) -> Response:
+    if ESCRITORIO["guardar"]:                  # la ventana de escritorio no descarga: se elige dónde guardar
+        ruta = ESCRITORIO["guardar"](nombre)
+        if ruta:
+            with open(ruta, "wb") as f:
+                f.write(datos)
+            avisar("ok", f"Archivo guardado: {ruta}")
+        return redirect(_volver(url_for("paso", n=1)))
     ascii_ = re.sub(r"[^\x20-\x7e]", "_", nombre).replace('"', "'")      # cabecera compatible + nombre real en UTF-8
     return Response(datos, mimetype=mime, headers={"Content-Disposition": f"attachment; filename=\"{ascii_}\"; filename*=UTF-8''{quote(nombre)}"})
 
@@ -761,6 +777,17 @@ def _clave(s: Sesion) -> str:
     return s.clave_smtp or os.environ.get("CRUCE_SMTP_CLAVE", "")
 
 
+def _problema(para: str, cc: str) -> str | None:
+    """Por qué un contacto no se puede usar todavía (o None si está listo)."""
+    (bien, malos), (_, malos_cc) = E.lista_correos(para), E.lista_correos(cc)
+    return f"Correo no válido: {', '.join(malos + malos_cc)}" if malos or malos_cc else "Falta el correo" if not bien else None
+
+
+def _error_pendiente() -> str | None:
+    aviso = _pop_mensaje()
+    return aviso[1] if aviso and aviso[0] == "err" else None
+
+
 def _correos(s: Sesion, municipios: list[dict] | None = None) -> list[dict]:
     """Un correo por municipio con todos sus archivos (p. ej. Amalfi subsidiado y contributivo). Si la libreta tiene
     un contacto distinto por régimen, ese municipio sale en un correo por contacto."""
@@ -778,13 +805,11 @@ def _correos(s: Sesion, municipios: list[dict] | None = None) -> list[dict]:
             nombres = [a["nombre"] for a in archivos]
             afiliados = sum(a["afiliados"] for a in archivos)
             campos = E.campos_del_correo(carpeta["nombre"], carpeta["dep"], regs, nombres, afiliados)
-            para, malos = E.lista_correos(c["para"] if c else "")
-            cc, malos_cc = E.lista_correos(c["cc"] if c else "")
-            problema = (f"Correo no válido: {', '.join(malos + malos_cc)}" if malos or malos_cc else
-                        "No tiene correo en la libreta" if not para else None)
+            para, cc = E.lista_correos(c["para"] if c else "")[0], E.lista_correos(c["cc"] if c else "")[0]
+            problema = _problema(c["para"], c["cc"]) if c else "Falta el correo"
             salida.append(dict(id=id_, contacto=c, municipio=carpeta["nombre"], dep=carpeta["dep"], mun=carpeta["mun"], regimenes=regs,
                                archivos=archivos, afiliados=afiliados, para=para, cc=cc, problema=problema,
-                               asunto=E.una_linea(E.rellenar((c and c["asunto"]) or aj["asunto"], campos)),
+                               campos=campos, asunto=E.una_linea(E.rellenar((c and c["asunto"]) or aj["asunto"], campos)),
                                cuerpo=E.rellenar((c and c["mensaje"]) or aj["mensaje"], campos),
                                enviado=enviados.get(id_)))
     return salida
@@ -841,9 +866,19 @@ def _contexto_correo(s: Sesion, municipios: list[dict]) -> dict:
             filas.append(dict(c=E.contacto(m["dep"], m["mun"], m["nombre"]), correo=sin_contacto[m["nombre"]], nuevo=True))
     filas.sort(key=lambda f: (f["correo"] is None, E.normalizar(f["c"]["nombre"]), f["c"]["reg"]))
     registro = list(reversed(E.leer_registro(_carpeta_correo())))[:200]
-    return dict(aj=aj, formas=FORMAS_ENVIO, outlook=E.outlook_disponible(), campos=E.CAMPOS, correos=correos, filas=filas,
+    return dict(aj=aj, formas=FORMAS_ENVIO, outlook=E.outlook_disponible(), campos=E.CAMPOS, nombres_campos=E.NOMBRES_CAMPOS, correos=correos, filas=filas, muestra=_muestra(aj, correos),
                 listos=sum(1 for c in correos if not c["problema"]), con_clave=bool(_clave(s)), registro=registro,
                 carpeta=str(_carpeta_correo()))
+
+
+def _muestra(aj: dict, correos: list[dict]) -> dict | None:
+    """El mensaje general ya lleno con los datos de un municipio, para verlo mientras se escribe."""
+    if not correos:
+        return None
+    # se prefiere uno listo para enviar y con nombre (sin regla de IPS, el municipio sale solo con su código)
+    c = min(correos, key=lambda c: (c["problema"] is not None, c["municipio"][:1].isdigit()))
+    campos = c["campos"]
+    return dict(municipio=c["municipio"], campos=campos, asunto=E.una_linea(E.rellenar(aj["asunto"], campos)), cuerpo=E.rellenar(aj["mensaje"], campos))
 
 
 @app.post("/paso/6/correo/ajustes")
@@ -870,6 +905,8 @@ def correo_ajustes():
     if f.get("olvidar_clave"):
         s.clave_smtp = ""
     _guardar_en_equipo(s)
+    if accion == "auto":                      # la pantalla guarda sola al cambiar un campo (static/app.js)
+        return jsonify(error=_error_pendiente())
     if accion == "probar":
         try:
             if aj["forma"] == "smtp":
@@ -911,8 +948,15 @@ def correo_contactos():
         if accion == "agregar":
             s.contactos.append(E.contacto())
         malos = [x for c in s.contactos for x in E.lista_correos(c["para"])[1] + E.lista_correos(c["cc"])[1]]
-        avisar("err" if malos else "ok", f"Revise estos correos: {', '.join(malos)}" if malos else "Se guardó la libreta de contactos.")
+        if malos and accion != "auto":
+            avisar("err", f"Revise estos correos: {', '.join(malos)}")
+        elif accion == "guardar":
+            avisar("ok", "Se guardó la libreta de contactos.")
     _guardar_en_equipo(s)
+    if accion == "auto":                      # la pantalla guarda sola: se responde qué le falta a cada fila
+        return jsonify(error=_error_pendiente(), filas=[_problema(c["para"], c["cc"]) or "" for c in contactos])
+    if accion == "revisar":
+        return redirect(url_for("correo_revisar"))
     return redirect(url_for("paso", n=6) + "#libreta")
 
 
@@ -1041,7 +1085,7 @@ def prestadores_csv():
                         "SI" if d["adicional"] else "NO", d["nota"]]
                        for d in g.s.prestadores], columns=COLUMNAS_PRESTADORES)
     datos, mime = a_bytes(df, "csv")
-    return Response(datos, mimetype=mime, headers={"Content-Disposition": "attachment; filename=archivos_por_prestador.csv"})
+    return _descarga(datos, mime, "archivos_por_prestador.csv")
 
 
 @app.post("/paso/6/prestadores")
@@ -1097,6 +1141,17 @@ def _aviso_sin_memoria():
 def alternar_mascara():
     g.s.ocultar_docs = not g.s.ocultar_docs
     return redirect(_volver(url_for("inicio")))
+
+
+@app.post("/modo")
+def cambiar_modo():
+    modo = "oscuro" if request.form.get("modo") == "oscuro" else "claro"
+    if ESCRITORIO["abrir"]:
+        E.guardar_modo(_carpeta_correo(), modo)
+    resp = redirect(_volver(url_for("inicio")))
+    resp.set_cookie("modo", modo, max_age=365 * 24 * 3600, httponly=True, samesite="Strict", secure=request.is_secure)
+    return resp
+
 
 @app.post("/limpiar")
 def limpiar():

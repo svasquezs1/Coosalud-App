@@ -1,43 +1,36 @@
-{% extends "base.html" %}{% from "_macros.html" import kpi, tabla, chips %}{% block contenido %}
-<h2>2. Cruce con BDUA</h2>
-<p class="lead">Arma la base depurada (vigentes, dentro de los departamentos, sin repetidos) y la compara con las tablas
-  BDUA.</p>
-<form method="post" action="{{ url_for('ejecutar_2') }}">
-  <h3 style="margin-top:0">¿Con qué se cruza?</h3>
-  <p class="muted" style="margin-top:0">Marque una, dos o las tres. Con varias, un afiliado cruza si coincide por
-    <b>cualquiera</b> de las marcadas.</p>
-  {% for k, nombre in llaves.items() %}<label class="row"><input type="checkbox" name="llave" value="{{ k }}" {{ 'checked' if k in s.llaves }}> {{ nombre }}</label>{% endfor %}
-  <p class="muted">Por defecto se cruza por tipo y número, para evitar coincidencias falsas entre tipos de documento
-    distintos; «solo el número» encuentra más coincidencias pero puede unir a dos personas con documentos de distinto
-    tipo. Con AFL_ID_BDUA, la columna debe estar en la base nacional y en todas las tablas BDUA{% if llave_falta %}
-    (<b>ahora falta en: {{ llave_falta|join(', ') }}</b>){% endif %}; los afiliados sin ese dato no cruzan.</p>
-  <div class="row" style="margin-top:10px"><button class="btn" type="submit">Ejecutar cruce</button></div>
-</form>
+{% extends "base.html" %}{% from "_macros.html" import kpi, lista, chips, plegable, pie %}
+{% block titulo %}Cruce con BDUA{% endblock %}
+{% block bajada %}{% if s.r2 %}{{ fmt(s.r2.cruzan) }} de {{ fmt(s.r2.base_n) }} afiliados aparecen en BDUA.{% else %}Busque a sus afiliados vigentes en las tablas BDUA.{% endif %}{% endblock %}
+{% block ayuda %}La aplicación deja solo los afiliados vigentes de sus departamentos, quita los repetidos y los busca en las tablas BDUA. Los que no
+aparecen son los que debe revisar a mano.{% endblock %}
+{% block contenido %}
 {% set r = s.r2 %}
+{% set usadas = [] %}{% for k in (r.llaves if r else []) %}{% set _ = usadas.append(llaves[k].split(' (')[0]) %}{% endfor %}
+{% call plegable('llaves', 'Cómo se cruza', usadas|join(' o '), not r) %}
+<form method="post" action="{{ url_for('ejecutar_2') }}" class="columna">
+  <div>{% for k, nombre in llaves.items() %}<label class="marca-si"><input type="checkbox" name="llave" value="{{ k }}" {{ 'checked' if k in s.llaves }}> {{ nombre }}</label>{% endfor %}</div>
+  <p class="nota">Si marca varias, un afiliado cruza cuando coincide por <b>cualquiera</b> de ellas. «Solo el número» encuentra más, pero
+    puede unir a dos personas con documentos de distinto tipo. AFL_ID_BDUA debe estar en la base nacional y en todas las tablas BDUA{% if llave_falta %}
+    (<b>ahora falta en: {{ llave_falta|join(', ') }}</b>){% endif %}.</p>
+  <div><button class="btn" type="submit" data-resultado>{{ 'Volver a cruzar' if r else 'Ejecutar cruce' }}</button></div>
+</form>
+{% endcall %}
 {% if r %}
-<h3>Base depurada</h3>
-<div class="kpis">{{ kpi(r.total,'filas en la base nacional') }}{{ kpi(r.vigentes,'con estado vigente') }}{{
-  kpi(r.no_vigentes,'con otro estado') }}{{ kpi(r.fuera,'vigentes fuera de los departamentos') }}{{
-  kpi(r.duplicados,'repetidos descartados') }}{{ kpi(r.base_n,'afiliados en la base depurada','ok') }}</div>
-<h3>Vigentes contra las tablas BDUA</h3>
-<div class="kpis">{{ kpi(r.cruzan,'cruzan (' ~ pct(r.cruzan, r.base_n) ~ ')','ok') }}{{ kpi(r.no_cruzan|length,'no cruzan (' ~ pct(r.no_cruzan|length, r.base_n) ~ ')','bad' if r.no_cruzan|length else 'ok') }}{{
-  kpi(r.bdua_total,'filas BDUA cargadas') }}</div>
-<p class="muted">Cruzado por: {% for k in r.llaves %}{{ llaves[k] }}{{ '; ' if not loop.last }}{% endfor %}.</p>
-{% if r.llaves|length > 1 %}<div class="chips">{% for k in r.llaves %}<span class="chip">Coinciden por {{
-    llaves[k].split(' (')[0]|lower }}: {{ fmt(r.por_llave[k]) }}</span>{% endfor %}</div>{% endif %}{% if r.sin_llave %}
-<div class="chips"><span class="chip warn">{{ fmt(r.sin_llave) }} afiliados sin dato de ninguna de las llaves marcadas:
-    no pueden cruzar y salen en «no cruzan»</span></div>{% endif %}
-{% if r.ok_por_estado %}<p class="muted">Estado en BDUA de los que cruzan:</p>
-<div class="chips">{{ chips(r.ok_por_estado) }}</div>{% endif %}
-<h3>Vigentes que no aparecen en BDUA</h3>
-<p class="muted">Son los casos para revisar a mano: hoy se encuentran con consultas y macros.</p>
-{{ tabla(tabla_no_cruzan) }}
-<h3>Con otro estado en la base nacional, ¿qué dice BDUA?</h3>
-<div class="kpis">{{ kpi(r.nv_encontrados,'aparecen en alguna tabla BDUA (' ~ pct(r.nv_encontrados, r.no_vigentes) ~ ')','warn') }}{{ kpi(r.no_vigentes - r.nv_encontrados,'no aparecen en BDUA') }}</div>
-{% if r.nv_por_tabla %}<div class="chips">{{ chips(r.nv_por_tabla) }}</div>
-<div class="chips">{{ chips(r.nv_por_estado) }}</div>{% endif %}
-{{ tabla(tabla_nv) }}
+<div class="kpis" id="resultados">{{ kpi(r.base_n, 'afiliados en la base depurada') }}{{ kpi(r.cruzan, 'aparecen en BDUA (' ~ pct(r.cruzan, r.base_n) ~ ')', 'ok') }}{{ kpi(r.no_cruzan|length, 'no aparecen (' ~ pct(r.no_cruzan|length, r.base_n) ~ ')', 'bad' if r.no_cruzan|length else 'ok') }}</div>
+{% if r.sin_llave %}<p class="nota ojo">{{ fmt(r.sin_llave) }} afiliados no tienen dato de ninguna de las llaves marcadas: no pueden cruzar y salen en «no aparecen».</p>{% endif %}
+<h2>Listas para revisar</h2>
+{{ lista(s, 'no-cruzan', 'Vigentes que no aparecen en BDUA', r.no_cruzan|length, 'Estos casos se revisan a mano.', tabla_no_cruzan) }}
+{{ lista(s, 'otro-estado', 'Con otro estado, pero sí aparecen en BDUA', r.nv_encontrados, 'En la base nacional no están vigentes. Aquí ve qué estado tienen en BDUA.', tabla_nv, 'warn') }}
+{% call plegable('numeros', 'Todos los números de este paso') %}
+<dl class="numeros">
+  {% for t, v in [('Filas en la base nacional', r.total), ('Con estado vigente', r.vigentes), ('Con otro estado', r.no_vigentes), ('Vigentes fuera de los departamentos', r.fuera),
+    ('Repetidos descartados', r.duplicados), ('Filas BDUA cargadas', r.bdua_total), ('Con otro estado que aparecen en BDUA', r.nv_encontrados), ('Con otro estado que no aparecen en BDUA', r.no_vigentes - r.nv_encontrados)] %}<div><dt>{{ t }}</dt><dd>{{ fmt(v) }}</dd></div>{% endfor %}
+</dl>
+<p class="nota">Cruzado por: {% for k in r.llaves %}{{ llaves[k] }}{{ '; ' if not loop.last }}{% endfor %}.</p>
+{% if r.llaves|length > 1 %}<div class="chips">{% for k in r.llaves %}<span class="chip">Coinciden por {{ llaves[k].split(' (')[0]|lower }}: {{ fmt(r.por_llave[k]) }}</span>{% endfor %}</div>{% endif %}
+{% if r.ok_por_estado %}<p class="nota">Estado en BDUA de los que cruzan:</p><div class="chips">{{ chips(r.ok_por_estado) }}</div>{% endif %}
+{% if r.nv_por_tabla %}<p class="nota">Con otro estado, dónde y cómo aparecen en BDUA:</p><div class="chips">{{ chips(r.nv_por_tabla) }}{{ chips(r.nv_por_estado) }}</div>{% endif %}
+{% endcall %}
 {% endif %}
-<div class="row" style="margin-top:20px"><a class="btn sec" href="{{ url_for('paso', n=1) }}">Atrás</a>{% if r %}<a
-    class="btn" href="{{ url_for('paso', n=3) }}">Continuar a IPS</a>{% endif %}</div>
+{{ pie(1, 3 if r else None, 'Continuar a IPS') }}
 {% endblock %}

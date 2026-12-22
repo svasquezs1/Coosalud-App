@@ -48,6 +48,9 @@ CAMPOS = {"municipio": "Nombre del municipio", "departamento": "Código del depa
           "fecha": "Fecha de hoy (corte)", "afiliados": "Afiliados en los archivos", "n_archivos": "Cuántos archivos van",
           "archivos": "Lista de los archivos adjuntos"}
 
+NOMBRES_CAMPOS = {"municipio": "Municipio", "departamento": "Departamento", "regimen": "Régimen", "fecha": "Fecha",
+                  "afiliados": "Afiliados", "n_archivos": "Número de archivos", "archivos": "Lista de archivos"}
+
 SMTP_POR_DEFECTO = {"host": "smtp.office365.com", "puerto": 587, "usuario": "", "remitente": ""}
 MAX_MB_POR_DEFECTO = float(os.environ.get("CRUCE_CORREO_MAX_MB", "20") or 20)   # Outlook / Office 365 rechaza correos más grandes
 
@@ -400,6 +403,22 @@ def guardar_config(carpeta: Path, contactos: list[dict] | None = None, ajustes: 
     if ajustes is not None:
         limpio = {k: v for k, v in ajustes.items() if k != "clave"}
         (carpeta / "correo.json").write_text(json.dumps(limpio, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def leer_modo(carpeta: Path) -> str:
+    try:
+        return (carpeta / "modo.json").read_text(encoding="utf-8").strip(' "\n')
+    except (OSError, ValueError):
+        return ""
+
+
+def guardar_modo(carpeta: Path, modo: str) -> None:
+    """Modo claro u oscuro de la aplicación de escritorio. Si no se puede escribir, solo dura lo que dure la ventana."""
+    try:
+        carpeta.mkdir(parents=True, exist_ok=True)
+        (carpeta / "modo.json").write_text(json.dumps(modo), encoding="utf-8")
+    except OSError:
+        pass
 
 
 def anotar_registro(carpeta: Path, filas: list[dict]) -> None:

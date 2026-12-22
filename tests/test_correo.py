@@ -83,18 +83,17 @@ def _forma(c, forma, **extra):
 
 def test_resumen_y_descargas_en_pestanas_separadas(cli5):
     h = cli5.get("/paso/5").get_data(as_text=True)
-    assert "<h2>5. Resumen</h2>" in h and "6. Descargas y envíos" in h and "Afiliados en la base depurada" in h
+    assert "<h1>Resumen</h1>" in h and "Descargas y envíos</span>" in h and "Afiliados en la base depurada" in h
     assert "Descargar todo (ZIP)" not in h and 'name="c_para"' not in h
     h = cli5.get("/paso/6").get_data(as_text=True)
-    assert "Descargar todo (ZIP)" in h and 'name="c_para"' in h and 'name="asunto"' in h and "Registro de envíos" in h
+    assert "Descargar todo (ZIP)" in h and 'name="c_para"' in h and 'name="asunto"' in h and 'id="registro"' in h
     assert cli5.get("/paso/6/correo").headers["Location"].endswith("/paso/6#envios")
 
 
 def test_pantalla_libreta_y_vista_previa(cli5, tmp_path):
     h = cli5.get("/paso/6").get_data(as_text=True)
-    assert "Enviar por correo a los municipios" in h and "Enviar por correo a Amalfi" in h
-    h = cli5.get("/paso/6").get_data(as_text=True)
-    assert "No tiene correo en la libreta" in h and h.count('name="c_para"') >= 20      # municipios sin correo, listos para llenar
+    assert "Revisar y enviar" in h and "Enviar por correo a Amalfi" in h
+    assert "Falta el correo" in h and h.count('name="c_para"') >= 20      # municipios sin correo, listos para llenar
     h = _libreta(cli5, [{"dep": "05", "mun": "031", "nombre": "Amalfi", "reg": "*", "para": "amalfi@ejemplo.co"},
                         {"nombre": "Bello", "para": "malo"}]).get_data(as_text=True)
     assert "Revise estos correos: malo" in h
@@ -105,6 +104,18 @@ def test_pantalla_libreta_y_vista_previa(cli5, tmp_path):
     h = cli5.get("/paso/6/correo/revisar").get_data(as_text=True)
     assert "Correo no válido: malo" in h
     assert cli5.get("/paso/6/correo/revisar?id=nada").status_code == 404
+
+
+def test_los_cambios_se_guardan_solos(cli5, tmp_path):
+    filas = {f"c_{k}": ["", "", ""] for k in ("dep", "mun", "cc", "asunto", "mensaje")}
+    filas |= {"c_nombre": ["Amalfi", "Bello", "Nechí"], "c_reg": ["*"] * 3, "c_para": ["amalfi@ejemplo.co", "malo", ""]}
+    r = cli5.post("/paso/6/correo/contactos", data={**filas, "accion": "auto"})
+    assert r.get_json() == {"error": None, "filas": ["", "Correo no válido: malo", "Falta el correo"]}
+    assert "amalfi@ejemplo.co" in (tmp_path / "contactos_municipios.csv").read_text(encoding="utf-8-sig")
+    r = cli5.post("/paso/6/correo/ajustes", data={"asunto": "Nuevo {municipio}", "mensaje": "Hola", "forma": "eml", "accion": "auto"})
+    assert r.get_json() == {"error": None} and "Nuevo {municipio}" in (tmp_path / "correo.json").read_text(encoding="utf-8")
+    r = cli5.post("/paso/6/correo/contactos", data={**filas, "accion": "revisar"})             # guarda y pasa a la vista previa
+    assert r.headers["Location"].endswith("/paso/6/correo/revisar")
 
 
 def test_borradores_eml_y_registro(cli5, tmp_path):

@@ -1,22 +1,21 @@
-{% extends "base.html" %}{% from "_macros.html" import kpi %}{% block contenido %}
-<h2>5. Resumen</h2>
-<p class="lead">Resultado del ciclo completo. Los archivos y los correos están en el paso 6.</p>
+{% extends "base.html" %}{% from "_macros.html" import kpi, plegable, pie %}
+{% block titulo %}Resumen{% endblock %}
+{% block bajada %}La base final quedó con {{ fmt(s.r4.final_n) }} afiliados.{% endblock %}
+{% block ayuda %}Es el resultado de todo el ciclo. Desde los pendientes puede ir directo a cada lista. Los archivos y los correos están en el paso 6.{% endblock %}
+{% block contenido %}
 {% set a = s.r2 %}{% set b = s.r3 %}{% set c = s.r4 %}
-<div class="kpis">{{ kpi(a.total,'filas recibidas del nivel nacional') }}{{ kpi(c.final_n,'afiliados en la base final','ok') }}{{ kpi(a.no_cruzan|length,'vigentes que no cruzan con BDUA','bad' if a.no_cruzan|length else 'ok') }}{{
-  kpi(b.por_corregir|length,'IPS por corregir','bad' if b.por_corregir|length else 'ok') }}{{ kpi(b.sin_regla_total,'en municipios sin regla','warn') }}{{ kpi(c.docs|length,'documentos por revisar','warn') }}{{ kpi(c.cat.ninguno,'sin contacto válido') }}</div>
-<h3>Afiliados por IPS (10 con más afiliados)</h3>
-<div class="bars">{% for k, n_ in top %}<div class="b"><span>{{ k }}</span>
-    <div class="track">
-      <div class="fill" style="width:{{ [2, 100 * n_ / tope]|max }}%"></div>
-    </div><span>{{ fmt(n_) }}</span>
-  </div>{% endfor %}</div>
-<h3>Indicadores del ciclo</h3>
-<div class="tw">
-  <table>
-    <thead><tr><th>Indicador</th><th>Valor</th></tr></thead>
-    <tbody>{% for nombre, valor in resumen %}<tr><td>{{ nombre }}</td><td>{{ fmt(valor) }}</td></tr>{% endfor %}</tbody>
-  </table>
+<div class="kpis">{{ kpi(a.total, 'filas recibidas del nivel nacional') }}{{ kpi(c.final_n, 'afiliados en la base final', 'ok') }}{{ kpi(pct(a.cruzan, a.base_n), 'cruzan con BDUA', 'ok') }}</div>
+<h2>Pendientes por revisar</h2>
+<div class="tarjeta pendientes">
+  {% for n_, texto, k, ancla in [(a.no_cruzan|length, 'vigentes que no aparecen en BDUA', 2, 'no-cruzan'), (b.por_corregir|length, 'afiliados con IPS por corregir', 3, 'por-corregir'),
+    (b.sin_regla_total, 'afiliados en municipios sin regla', 3, 'sin-regla'), (c.docs|length, 'documentos por revisar', 4, 'documentos')] + ([(c.cat.ninguno, 'afiliados sin contacto válido', 4, 'sin-contacto')] if c.tiene_contacto else []) %}
+  <div class="fila"><b>{{ fmt(n_) }}</b><span>{{ texto }}</span>{% if n_ %}<a class="btn sec" href="{{ url_for('paso', n=k) }}#{{ ancla }}" data-lista>Ver la lista</a>{% endif %}</div>{% endfor %}
 </div>
-<div class="row" style="margin-top:20px"><a class="btn sec" href="{{ url_for('paso', n=4) }}">Atrás</a>
-  <a class="btn" href="{{ url_for('paso', n=6) }}">Continuar a descargas y envíos</a></div>
+{% call plegable('por-ips', 'Afiliados por IPS', 'Las %d con más afiliados'|format(top|length)) %}
+<div class="barras">{% for k, n_ in top %}<div><span>{{ k }}</span><span class="riel"><span style="width:{{ [2, 100 * n_ / tope]|max }}%"></span></span><span>{{ fmt(n_) }}</span></div>{% endfor %}</div>
+{% endcall %}
+{% call plegable('indicadores', 'Todos los números del ciclo', '12 indicadores') %}
+<dl class="numeros">{% for nombre, valor in resumen %}<div><dt>{{ nombre }}</dt><dd>{{ fmt(valor) }}</dd></div>{% endfor %}</dl>
+{% endcall %}
+{{ pie(4, 6, 'Continuar a descargas y envíos') }}
 {% endblock %}

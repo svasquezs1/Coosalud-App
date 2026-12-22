@@ -43,7 +43,7 @@ def test_flujo_de_escritorio_abre_del_disco_y_guarda_en_la_carpeta_elegida(escri
     ruta_nac.write_bytes(nac.to_csv(index=False, sep=";").encode("cp1252", errors="replace"))
     elegidos["rutas"] = [str(ruta_nac)]
     h = cli.post("/paso/1/abrir", data={"que": "nac"}, follow_redirects=True).get_data(as_text=True)
-    assert "Elegir archivo en el equipo" in h and "654" in h
+    assert "Cambiar archivo" in h and "654" in h
     elegidos["rutas"] = [str(D / f"{n}.xlsx") for n in BDUA]
     cli.post("/paso/1/abrir", data={"que": "bdua"})
     cli.post("/paso/1/continuar", data={"estado": EST, "deps": "05,17,27"})
@@ -64,7 +64,19 @@ def test_flujo_de_escritorio_abre_del_disco_y_guarda_en_la_carpeta_elegida(escri
     cli.get("/descargar_zip?formato=csv")
     with zipfile.ZipFile(guardados[-1]) as z:
         assert len(z.namelist()) > 10 and all(n.endswith(".csv") for n in z.namelist())
+    h = cli.get("/reglas_ips.csv", headers={"Referer": "http://localhost/paso/3"}, follow_redirects=True).get_data(as_text=True)
+    assert "Archivo guardado" in h and "IPS por municipio</h1>" in h and str(guardados[-1]).endswith("reglas_IPS.csv")   # la ventana no descarga: se elige dónde
     assert not [p for p in carpeta.iterdir() if ".parte" in p.name]          # no quedan archivos de apoyo
+
+
+def test_la_ventana_recuerda_el_modo_oscuro(tmp_path, monkeypatch):
+    """La ventana de escritorio no conserva cookies al cerrarse: el modo queda en la carpeta de configuración."""
+    import app as m
+    monkeypatch.setenv("CRUCE_CARPETA_CONFIG", str(tmp_path))
+    monkeypatch.setitem(m.ESCRITORIO, "abrir", lambda varios=False: [])
+    assert 'data-modo="claro"' in m.app.test_client().get("/paso/1").get_data(as_text=True)
+    m.app.test_client().post("/modo", data={"modo": "oscuro"})
+    assert 'data-modo="oscuro"' in m.app.test_client().get("/paso/1").get_data(as_text=True)       # otra ventana, sin cookies
 
 
 def test_excel_de_mas_de_un_millon_de_filas_sigue_en_otra_hoja(tmp_path, monkeypatch):

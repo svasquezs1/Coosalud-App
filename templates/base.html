@@ -1,45 +1,55 @@
-<!doctype html>
-<html lang="es">
+{% from "_macros.html" import icono, boton_cedulas %}<!doctype html>
+<html lang="es" data-modo="{{ modo }}">
 
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Cruce de afiliados</title>
+  <link rel="icon" href="data:,">
   <link rel="stylesheet" href="{{ url_for('static', filename='estilos.css') }}">
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
 </head>
 
-<body>
+<body data-paso="{{ n }}">
   <header class="top">
-    <div class="wrap">
-      <div>
-        <h1>Cruce de afiliados contra BDUA</h1>
-        <p class="sub">Sprint 1 · Cruce, IPS por municipio, documentos y contactos</p>
+    <div class="ancho fila separa">
+      <div class="marca"><b>Cruce de afiliados</b>{% if usuario %}<span title="Usuario con el que está usando la aplicación">Usuario: {{ usuario }}</span>{% endif %}</div>
+      <div class="fila">
+        <form method="post" action="{{ url_for('cambiar_modo') }}" data-modo-form><button class="btn sec" type="submit" name="modo" value="{{ 'claro' if modo == 'oscuro' else 'oscuro' }}"><span class="ver-claro">{{ icono('luna') }}Modo oscuro</span><span class="ver-oscuro">{{ icono('sol') }}Modo claro</span></button></form>
+        {{ boton_cedulas(s) }}
+        <button class="btn sec con-js" type="button" data-abre="opciones" aria-expanded="false">{{ icono('menu') }}Opciones</button>
       </div>
-      <div class="row">
-        {% if usuario %}<span class="chip" title="Usuario con el que está usando la aplicación">Usuario: {{ usuario
-          }}</span>{% endif %}
-        <form method="post" action="{{ url_for('alternar_mascara') }}"><button class="mini" type="submit">{{ 'Mostrar documentos completos' if s.ocultar_docs else 'Ocultar documentos en pantalla' }}</button></form>
-        <form method="post" action="{{ url_for('limpiar') }}"><button class="btn danger" type="submit">Limpiar todos los
-            datos</button></form>
+    </div>
+    <div id="opciones" class="opciones plegado">
+      <div class="ancho fila separa">
+        <div class="textos">
+          <p class="nota"><b>Los datos se procesan solo en la memoria de este servidor.</b> No se guardan en una base de datos, no
+            salen a internet y desaparecen al limpiar{{ ' o al cerrar la aplicación' if escritorio else ', tras un tiempo sin uso o al apagar el servidor' }}. Solo se
+            crea un archivo cuando usted pulsa «Descargar», y solo salen del equipo cuando usted envía un correo.</p>
+          <p class="nota">Prototipo académico de la Universidad EAFIT para el curso Sistemas de Información. Los límites y reglas
+            iniciales deben validarse con el área antes de uso real.</p>
+        </div>
+        <details class="confirmar"><summary class="btn sec peligro">Limpiar todos los datos</summary>
+          <form method="post" action="{{ url_for('limpiar') }}" class="fila"><b>¿Borrar todo y empezar de nuevo?</b><button class="btn rojo" type="submit">Sí, borrar</button></form>
+        </details>
       </div>
     </div>
   </header>
-  <div class="wrap">
-    <p class="privacy"><b>Los datos se procesan solo en la memoria de este servidor.</b> No se guardan en disco ni en
-      una base de datos, no salen a internet y desaparecen al pulsar «Limpiar todos los datos», tras 30 minutos sin uso
-      o al apagar el servidor. Solo se crea un archivo cuando usted pulsa «Descargar», y solo salen del equipo cuando
-      usted envía un correo.</p>
-    <nav class="steps" aria-label="Pasos">
-      {% for k, nombre in PASOS %}<a href="{{ url_for('paso', n=k) }}"
-        class="{{ 'off' if k > s.paso_max }}{{ ' done' if k < s.paso_max }}" {% if k==n %} aria-current="step" {% endif
-        %}>{{ k }}. {{ nombre }}</a>{% endfor %}
+
+  <div class="ancho cuerpo">
+    <nav class="pasos" aria-label="Pasos">
+      {% for k, nombre in PASOS %}<a href="{{ url_for('paso', n=k) }}" class="{{ 'off' if k > s.paso_max }}" {% if k > s.paso_max %}aria-disabled="true" tabindex="-1"{% endif %} {% if k == n %}aria-current="step"{% endif %}><span class="num">{{ k }}</span><span class="nom">{{ nombre }}</span>{% if k < s.paso_max %}<span class="hecho" title="Listo">{{ icono('listo') }}</span>{% endif %}</a>
+      {% endfor %}
     </nav>
-    {% if mensaje %}<div class="msg {{ mensaje[0] }}">{{ mensaje[1] }}</div>{% endif %}
-    <section class="step on">
+    <main>
+      <div class="cabeza">
+        <div><h1>{% block titulo %}{% endblock %}</h1><p>{% block bajada %}{% endblock %}</p></div>
+        <button class="btn sec con-js" type="button" data-abre="ayuda" aria-expanded="false">{{ icono('ayuda') }}¿Cómo funciona?</button>
+      </div>
+      <div id="ayuda" class="ayuda plegado"><p>{% block ayuda %}{% endblock %}</p></div>
       {% block contenido %}{% endblock %}
-    </section>
-    <footer>Prototipo académico de la Universidad EAFIT para el curso Sistemas de Información. Los límites y reglas
-      marcados como «por confirmar» deben validarse con el área antes de uso real.</footer>
+      {% if mensaje %}<div class="aviso {{ mensaje[0] }}" role="status"><span>{{ mensaje[1] }}</span><button class="btn sec con-js" type="button" data-cerrar>Entendido</button></div>{% endif %}
+    </main>
   </div>
 </body>
 
