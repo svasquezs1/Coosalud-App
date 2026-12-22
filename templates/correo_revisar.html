@@ -2,9 +2,9 @@
 <h2>Vista previa {{ 'de todos los correos' if todos else 'del correo' }}</h2>
 <p class="lead">Forma de envío: <b>{{ forma }}</b>{% if remitente and aj.forma == 'smtp' %}, desde {{ remitente }}{% endif %}.
   Adjuntos en {{ 'CSV' if aj.formato == 'csv' else 'Excel' }}{{ ', comprimidos en un ZIP por correo' if aj.zip }}.
-  <a href="{{ url_for('correo') }}#forma">Cambiar</a></p>
+  <a href="{{ url_for('paso', n=6) }}#forma">Cambiar</a></p>
 {% if aj.forma == 'smtp' and not con_clave %}<div class="msg err">Falta la clave de la cuenta de correo:
-  <a href="{{ url_for('correo') }}#forma">escríbala aquí</a> antes de enviar.</div>{% endif %}
+  <a href="{{ url_for('paso', n=6) }}#forma">escríbala aquí</a> antes de enviar.</div>{% endif %}
 <form method="post" action="{{ url_for('correo_enviar') }}">
   {% for c in correos %}
   <details class="mun" {{ 'open' if correos|length == 1 }}>
@@ -24,7 +24,7 @@
   </details>{% endfor %}
   <div class="row" style="margin-top:16px">
     <button class="btn" type="submit">{{ 'Descargar los borradores marcados' if aj.forma == 'eml' else 'Dejar los marcados en Borradores de Outlook' if aj.forma == 'outlook_borrador' else 'Enviar los marcados' }}</button>
-    <a class="btn sec" href="{{ url_for('correo') }}">Cancelar</a>
+    <a class="btn sec" href="{{ url_for('paso', n=6) }}">Cancelar</a>
   </div>
   <p class="muted">Solo se envían los marcados. {% if todos %}Los que ya se enviaron en esta sesión salen sin marcar para
     no repetirlos.{% endif %} Envíe la información solo a destinatarios autorizados (Ley 1581 de 2012).</p>

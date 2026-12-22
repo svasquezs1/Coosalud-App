@@ -221,7 +221,7 @@ def test_archivos_por_municipio_e_ips(cli):
     cli.post("/paso/3/accion", data={"accion": "ejecutar", "aplicar": "1"})
     cli.post("/paso/4/accion", data={"accion": "ejecutar", "fecha_ref": "2026-10-15", "excluir_cn": "1", "d_tipo": ["CC", "TI", "RC", "CN"],
                                      "d_min": ["18", "7", "0", ""], "d_max": ["120", "17", "6", ""], "d_dias": ["", "", "", "90"]})
-    h = cli.get("/paso/5").get_data(as_text=True)
+    h = cli.get("/paso/6").get_data(as_text=True)
     assert "Archivos por municipio e IPS" in h and "BD SUBSIDIADO - " in h and "Descargar todo (ZIP)" in h
     z = cli.get("/descargar_zip?formato=csv"); assert z.status_code == 200 and z.mimetype == "application/zip"
     zf = zipfile.ZipFile(io.BytesIO(z.data)); nombres = zf.namelist()
@@ -241,20 +241,20 @@ def test_tabla_de_prestadores_se_descarga_y_se_recarga(cli):
     cli.post("/paso/3/accion", data={"accion": "ejecutar", "aplicar": "1"})
     cli.post("/paso/4/accion", data={"accion": "ejecutar", "fecha_ref": "2026-10-15", "excluir_cn": "1", "d_tipo": ["CC"],
                                      "d_min": ["18"], "d_max": ["120"], "d_dias": [""]})
-    h = cli.get("/paso/5").get_data(as_text=True)
+    h = cli.get("/paso/6").get_data(as_text=True)
     assert 'id="prestadores"' in h and "/archivos_prestadores.csv" in h
     csv_ = cli.get("/archivos_prestadores.csv"); assert csv_.status_code == 200
     t = pd.read_csv(io.BytesIO(csv_.data), dtype=str); assert {"ARCHIVO", "IPS_INCLUIDAS", "INCLUIR_SIN_IPS", "IPS_FORZADA"} <= set(t.columns)
     mini = "ARCHIVO,DEPARTAMENTO,MUNICIPIO,REGIMEN,IPS_INCLUIDAS\nBD PRUEBA,05,1,*,*\n"
-    r = cli.post("/paso/5/prestadores", data={"accion": "importar", "csv_prestadores": (io.BytesIO(mini.encode()), "p.csv")},
+    r = cli.post("/paso/6/prestadores", data={"accion": "importar", "csv_prestadores": (io.BytesIO(mini.encode()), "p.csv")},
                  content_type="multipart/form-data", follow_redirects=True)
     assert "Se cargaron 1 reglas" in r.get_data(as_text=True) and "BD PRUEBA" in r.get_data(as_text=True)
     assert cli.get("/descargar_prestador?archivo=BD+PRUEBA&formato=csv").status_code == 200
     assert cli.get("/descargar_prestador?archivo=NO+EXISTE").status_code == 404
-    r = cli.post("/paso/5/prestadores", data={"accion": "importar", "csv_prestadores": (io.BytesIO(b"X,Y\n1,2\n"), "m.csv")},
+    r = cli.post("/paso/6/prestadores", data={"accion": "importar", "csv_prestadores": (io.BytesIO(b"X,Y\n1,2\n"), "m.csv")},
                  content_type="multipart/form-data", follow_redirects=True)
     assert "faltan las columnas" in r.get_data(as_text=True)
-    cli.post("/paso/5/prestadores", data={"accion": "restablecer"})
+    cli.post("/paso/6/prestadores", data={"accion": "restablecer"})
     assert b"BD CAUCASIA" in cli.get("/archivos_prestadores.csv").data and b"BD PROMEDAN" in cli.get("/archivos_prestadores.csv").data
 
 

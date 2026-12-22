@@ -73,36 +73,45 @@ def cli5(tmp_path, monkeypatch):
 
 def _libreta(c, filas):
     datos = {f"c_{k}": [f.get(k, "") for f in filas] for k in ("dep", "mun", "nombre", "reg", "para", "cc", "asunto", "mensaje")}
-    return c.post("/paso/5/correo/contactos", data={**datos, "accion": "guardar"}, follow_redirects=True)
+    return c.post("/paso/6/correo/contactos", data={**datos, "accion": "guardar"}, follow_redirects=True)
 
 
 def _forma(c, forma, **extra):
-    return c.post("/paso/5/correo/ajustes", data={"forma": forma, "formato": "xlsx", "asunto": "Cruce {municipio} {regimen}",
+    return c.post("/paso/6/correo/ajustes", data={"forma": forma, "formato": "xlsx", "asunto": "Cruce {municipio} {regimen}",
                                                   "mensaje": "Hola {municipio}:\n{archivos}", **extra}, follow_redirects=True)
 
 
-def test_pantalla_libreta_y_vista_previa(cli5, tmp_path):
+def test_resumen_y_descargas_en_pestanas_separadas(cli5):
     h = cli5.get("/paso/5").get_data(as_text=True)
+    assert "<h2>5. Resumen</h2>" in h and "6. Descargas y envíos" in h and "Afiliados en la base depurada" in h
+    assert "Descargar todo (ZIP)" not in h and 'name="c_para"' not in h
+    h = cli5.get("/paso/6").get_data(as_text=True)
+    assert "Descargar todo (ZIP)" in h and 'name="c_para"' in h and 'name="asunto"' in h and "Registro de envíos" in h
+    assert cli5.get("/paso/6/correo").headers["Location"].endswith("/paso/6#envios")
+
+
+def test_pantalla_libreta_y_vista_previa(cli5, tmp_path):
+    h = cli5.get("/paso/6").get_data(as_text=True)
     assert "Enviar por correo a los municipios" in h and "Enviar por correo a Amalfi" in h
-    h = cli5.get("/paso/5/correo").get_data(as_text=True)
+    h = cli5.get("/paso/6").get_data(as_text=True)
     assert "No tiene correo en la libreta" in h and h.count('name="c_para"') >= 20      # municipios sin correo, listos para llenar
     h = _libreta(cli5, [{"dep": "05", "mun": "031", "nombre": "Amalfi", "reg": "*", "para": "amalfi@ejemplo.co"},
                         {"nombre": "Bello", "para": "malo"}]).get_data(as_text=True)
     assert "Revise estos correos: malo" in h
     assert (tmp_path / "contactos_municipios.csv").exists()                                # queda para el próximo mes
     _forma(cli5, "eml")
-    h = cli5.get("/paso/5/correo/revisar?municipio=Amalfi").get_data(as_text=True)
+    h = cli5.get("/paso/6/correo/revisar?municipio=Amalfi").get_data(as_text=True)
     assert "amalfi@ejemplo.co" in h and "Cruce Amalfi contributivo y subsidiado" in h and "BD SUBSIDIADO - AMALFI" in h
-    h = cli5.get("/paso/5/correo/revisar").get_data(as_text=True)
+    h = cli5.get("/paso/6/correo/revisar").get_data(as_text=True)
     assert "Correo no válido: malo" in h
-    assert cli5.get("/paso/5/correo/revisar?id=nada").status_code == 404
+    assert cli5.get("/paso/6/correo/revisar?id=nada").status_code == 404
 
 
 def test_borradores_eml_y_registro(cli5, tmp_path):
     _libreta(cli5, [{"dep": "05", "mun": "031", "nombre": "Amalfi", "para": "amalfi@ejemplo.co"},
                     {"nombre": "Medellín", "reg": "SUBSIDIADO", "para": "med-sub@ejemplo.co"}])
     _forma(cli5, "eml")
-    r = cli5.post("/paso/5/correo/enviar", data={"id": ["Amalfi|*"]})
+    r = cli5.post("/paso/6/correo/enviar", data={"id": ["Amalfi|*"]})
     assert r.headers["Content-Disposition"].startswith("attachment") and ".eml" in r.headers["Content-Disposition"]
     msg = email.message_from_bytes(r.data, policy=policy.default)
     assert msg["To"] == "amalfi@ejemplo.co" and msg["X-Unsent"] == "1"
@@ -111,9 +120,9 @@ def test_borradores_eml_y_registro(cli5, tmp_path):
     total = sum(len(pd.read_excel(io.BytesIO(a.get_content()), dtype=str)) for a in adjuntos)
     assert total == 23
     # Medellín tiene contacto solo para subsidiado: el contributivo queda aparte, sin correo
-    h = cli5.get("/paso/5/correo").get_data(as_text=True)
+    h = cli5.get("/paso/6").get_data(as_text=True)
     assert "med-sub@ejemplo.co" in h and "Borrador .eml descargado" in h
-    r = cli5.post("/paso/5/correo/enviar", data={"id": ["Amalfi|*", "Medellín|SUBSIDIADO", "Medellín|-"]})
+    r = cli5.post("/paso/6/correo/enviar", data={"id": ["Amalfi|*", "Medellín|SUBSIDIADO", "Medellín|-"]})
     with zipfile.ZipFile(io.BytesIO(r.data)) as z:
         assert len(z.namelist()) == 2
     registro = pd.read_csv(io.BytesIO(cli5.get("/registro_envios.csv").data), dtype=str)
@@ -149,10 +158,10 @@ def test_envio_smtp_a_todos(cli5, tmp_path, monkeypatch):
     assert "Authentication unsuccessful" in h and "SMTP autenticado" in h
     _forma(cli5, "smtp", host="smtp.office365.com", puerto="587", usuario="yo@coosalud.com", clave="buena", zip="1")
     assert "buena" not in (tmp_path / "correo.json").read_text(encoding="utf-8")         # la clave no se guarda en el disco
-    h = cli5.get("/paso/5/correo/revisar").get_data(as_text=True)
+    h = cli5.get("/paso/6/correo/revisar").get_data(as_text=True)
     ids = [i for i in ("Amalfi|*", "Bello|*") if f'value="{i}"' in h]
     assert len(ids) == 2
-    h = cli5.post("/paso/5/correo/enviar", data={"id": ids + ["Caucasia|-"]}, follow_redirects=True).get_data(as_text=True)
+    h = cli5.post("/paso/6/correo/enviar", data={"id": ids + ["Caucasia|-"]}, follow_redirects=True).get_data(as_text=True)
     assert "Listo: 2 de 2 correo(s) enviados." in h
     assert SMTPFalso.logins == ["yo@coosalud.com"]                                      # una sola conexión para todos
     por_destino = {m["To"]: m for m in SMTPFalso.enviados}
@@ -161,7 +170,7 @@ def test_envio_smtp_a_todos(cli5, tmp_path, monkeypatch):
     adj = list(por_destino["amalfi@ejemplo.co"].iter_attachments())
     assert len(adj) == 1 and adj[0].get_filename().endswith(".zip")
     # ya enviados: en «enviar a todos» salen sin marcar para no repetirlos
-    h = cli5.get("/paso/5/correo/revisar").get_data(as_text=True)
+    h = cli5.get("/paso/6/correo/revisar").get_data(as_text=True)
     assert re.search(r'value="Amalfi\|\*"\s*>', h) and "ya enviado" in h
 
 

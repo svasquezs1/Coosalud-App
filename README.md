@@ -55,7 +55,8 @@ Para probar: en el paso 1 suba los cinco archivos de `datos_prueba_ficticios/` (
 | **2. Cruce con BDUA** | Depura repetidos; muestra cuántos cruzan, cuáles **no** cruzan y qué no vigentes sí aparecen en BDUA. Llaves a elegir (una, dos o las tres): tipo y número (por defecto), solo número y `AFL_ID_BDUA` | Ejecutar cruce |
 | **3. IPS por municipio** | Compara la IPS de cada afiliado con la regla de su municipio y régimen. Las reglas se agregan, editan, quitan, importan/exportan en CSV | Revisar IPS |
 | **4. Documentos y contactos** | Revisa edad vs. tipo de documento (a una fecha de referencia) y separa a quienes tienen celular/correo válidos | Revisar documentos y contactos |
-| **5. Resumen y descargas** | 9 archivos en Excel o CSV, más un archivo por régimen, municipio e IPS (`BD SUBSIDIADO - ABEJORRAL <IPS>`), uno a uno o todos en un ZIP | Descargar · Enviar por correo a los municipios |
+| **5. Resumen** | Indicadores del ciclo y afiliados por IPS | Continuar a descargas y envíos |
+| **6. Descargas y envíos** | 9 archivos en Excel o CSV, más un archivo por régimen, municipio e IPS (`BD SUBSIDIADO - ABEJORRAL <IPS>`), uno a uno o todos en un ZIP. Tabla de correos por municipio (editable ahí mismo), mensaje del correo, vista previa, envío y registro | Descargar · Guardar correos · Revisar y enviar |
 
 Siempre disponibles: **Ocultar/Mostrar documentos** (por defecto salen enmascarados) y **Limpiar todos los datos** (púlselo al terminar). Los pasos van en orden y, si cambia algo de un paso, **se borran los resultados de los siguientes** a propósito.
 
@@ -67,7 +68,7 @@ Siempre disponibles: **Ocultar/Mostrar documentos** (por defecto salen enmascara
 **Base nacional** — obligatorias: `TIPO_IDENTIFICACION`, `NUMERO_IDENTIFICACION`, `ESTADO`, `DEPARTAMENTO`, `PORTABILIDAD`, `DEPARTAMENTO_PORTABILIDAD`, `CIUDAD_PORTABILIDAD`, `REGIMEN`, `IPS_ASIGNADA`, `FECHA_NACIMIENTO`. Opcionales: `CELULAR`, `CORREO_ELECTRONICO` (sin ellas se omite la parte de contactos), `CIUDAD`.
 **Tablas BDUA** (`AFI_BDUA`, `AFI_EPSS42`, `AFI_ESSC24`, `AFI_EPS042`) — obligatorias: `TIPO_IDENTIFICACION`, `NUMERO_IDENTIFICACION`, `ESTADO`. Las columnas extra se ignoran. Hoy se lee **solo la primera hoja** de cada Excel.
 
-**Salidas (paso 5):** `base_final_depurada` · `vigentes_que_no_cruzan_con_BDUA` · `no_vigentes_encontrados_en_BDUA` · `IPS_por_corregir` · `municipios_sin_regla_de_IPS` · `documentos_por_revisar` · `contactos_para_envio` · `sin_contacto_valido` · `resumen_del_ciclo` (solo conteos, sin datos personales). Nombre: `<archivo>_AAAA-MM-DD.xlsx|csv`.
+**Salidas (paso 6):** `base_final_depurada` · `vigentes_que_no_cruzan_con_BDUA` · `no_vigentes_encontrados_en_BDUA` · `IPS_por_corregir` · `municipios_sin_regla_de_IPS` · `documentos_por_revisar` · `contactos_para_envio` · `sin_contacto_valido` · `resumen_del_ciclo` (solo conteos, sin datos personales). Nombre: `<archivo>_AAAA-MM-DD.xlsx|csv`.
 
 ---
 
@@ -358,7 +359,7 @@ Esa carpeta se borra al cerrar la aplicación, y también al abrirla si quedó a
 | Exportar la base final (14 millones de filas, CSV de 6,9 GB) | 33 s |
 | **Total** | **≈ 4 minutos** |
 
-La RAM del proceso llegó como máximo a **3 GB**. La carpeta de trabajo llegó a **4,3 GB**, menos de la mitad del CSV de entrada. Con `CRUCE_SOLO_MEMORIA=1` no se escribe nada en disco, pero se necesita mucha más RAM. Para millones de filas, **use CSV**, que sale en segundos. Excel escribe unas 6.000 filas por segundo y, pasadas 1.048.576 filas, sigue en las hojas «Datos 2», «Datos 3»… La pantalla del paso 5 propone CSV automáticamente cuando hay más de 200.000 afiliados.
+La RAM del proceso llegó como máximo a **3 GB**. La carpeta de trabajo llegó a **4,3 GB**, menos de la mitad del CSV de entrada. Con `CRUCE_SOLO_MEMORIA=1` no se escribe nada en disco, pero se necesita mucha más RAM. Para millones de filas, **use CSV**, que sale en segundos. Excel escribe unas 6.000 filas por segundo y, pasadas 1.048.576 filas, sigue en las hojas «Datos 2», «Datos 3»… La pantalla del paso 6 propone CSV automáticamente cuando hay más de 200.000 afiliados.
 
 **Privacidad:** en modo navegador DuckDB trabaja solo en memoria: si falta memoria, la operación falla con un mensaje. La aplicación de escritorio usa la carpeta de trabajo privada que se explicó arriba y la borra al cerrar. Al exportar CSV o Excel grandes se escriben partes de apoyo **junto al archivo de destino** y se borran al terminar. La ventana usa modo privado (sin caché) y el servidor interno solo atiende a la ventana: escucha en 127.0.0.1, en un puerto al azar, y pide una llave de un solo uso. Al cerrar la ventana, todo desaparece.
 
@@ -384,7 +385,7 @@ La RAM del proceso llegó como máximo a **3 GB**. La carpeta de trabajo llegó 
 Las consultas del área no arman un archivo por código de IPS, sino por **prestador y servicio** (por ejemplo «Recuperación», «P Y M»,
 «Droguería»). Algunos incluyen a todo el régimen contributivo, otros a los afiliados sin IPS y Promedan cambia la IPS.
 Esa lógica está en `datos/archivos_prestadores.csv` (Caucasia, El Bagre, Nechí, Quibdó, Zaragoza y Promedan) y se puede cambiar
-desde el paso 5 («Archivos por prestador: cambiar la tabla»): se descarga, se edita en Excel y se vuelve a cargar.
+desde el paso 6 («Archivos por prestador: cambiar la tabla»): se descarga, se edita en Excel y se vuelve a cargar.
 
 | Columna | Qué significa |
 |---|---|
@@ -400,11 +401,11 @@ Un afiliado puede estar en más de un archivo (igual que hoy), pero nunca dos ve
 
 ## Envío por correo a cada municipio
 
-En el paso 5, **«Enviar por correo a los municipios»** abre una pantalla con todo lo necesario:
+En el paso **6. Descargas y envíos**, la parte «Envíos por correo» tiene todo a la vista:
 
-1. **Libreta de contactos.** Una fila por municipio: departamento, municipio (código DANE), nombre, régimen (`*` = los dos), correo(s) en «Para» y «CC» separados por `;`, y, si hace falta, un asunto y un mensaje propios. Los municipios del ciclo que aún no tienen correo aparecen al final, listos para llenar. Se puede descargar en CSV, editar en Excel y volver a cargar. Si un municipio tiene un contacto para subsidiado y otro para contributivo, se ponen dos filas y sale un correo para cada uno.
+1. **Tabla de correos por municipio.** Se edita ahí mismo y se guarda con «Guardar correos». Una fila por municipio: departamento, municipio (código DANE), nombre, régimen (`*` = los dos), correo(s) en «Para» y «CC» separados por `;`, y, si hace falta, un asunto y un mensaje propios. Los municipios del ciclo que aún no tienen correo aparecen al final, listos para llenar. Se puede descargar en CSV, editar en Excel y volver a cargar. Si un municipio tiene un contacto para subsidiado y otro para contributivo, se ponen dos filas y sale un correo para cada uno.
 2. **Mensaje.** Un asunto y un mensaje para todos, con campos que se llenan solos: `{municipio}`, `{regimen}`, `{fecha}`, `{afiliados}`, `{n_archivos}`, `{archivos}` y `{departamento}`. El asunto y el mensaje propios de la libreta reemplazan a los generales para ese municipio.
-3. **Vista previa y envío.** «Revisar y enviar a todos» muestra cada correo (para, CC, asunto, texto y adjuntos) con una casilla; solo se envían los marcados. Desde la lista de cada municipio del paso 5 también se puede enviar a uno solo. Cada correo lleva todos los archivos del municipio (p. ej. Amalfi subsidiado y contributivo), en Excel o CSV y, si se quiere, comprimidos en un ZIP.
+3. **Vista previa y envío.** «Revisar y enviar a todos» muestra cada correo (para, CC, asunto, texto y adjuntos) con una casilla; solo se envían los marcados. Con «Ver y enviar» en la fila de un municipio, o desde su lista de archivos, también se puede enviar a uno solo. Cada correo lleva todos los archivos del municipio (p. ej. Amalfi subsidiado y contributivo), en Excel o CSV y, si se quiere, comprimidos en un ZIP.
 4. **Registro.** Cada envío queda con fecha, municipio, destinatarios, archivos, forma y resultado. Se ve en la pantalla y se descarga en CSV.
 
 **Formas de envío**

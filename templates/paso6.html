@@ -1,0 +1,168 @@
+{% extends "base.html" %}{% block contenido %}
+<h2>6. Descargas y envíos</h2>
+<p class="lead">Descargue los archivos o envíelos por correo a cada municipio. Los archivos se generan al momento y no
+  se guardan en el servidor.</p>
+<nav class="row" style="margin-bottom:6px"><a class="mini" style="text-decoration:none;padding:3px 9px" href="#descargas">Descargas</a>
+  <a class="mini" style="text-decoration:none;padding:3px 9px" href="#envios">Correos por municipio</a>
+  <a class="mini" style="text-decoration:none;padding:3px 9px" href="#plantilla">Mensaje del correo</a>
+  <a class="mini" style="text-decoration:none;padding:3px 9px" href="#registro">Registro de envíos</a></nav>
+
+<h3 id="descargas">Descargas</h3>
+<form method="get" action="{{ url_for('descargar') }}">
+  <div class="row" style="margin-top:14px"><label class="row">Formato de descarga
+      <select name="formato">
+        <option value="xlsx" {{ '' if grande else 'selected' }}>Excel (.xlsx)</option>
+        <option value="csv" {{ 'selected' if grande else '' }}>CSV</option>
+      </select></label>{% if grande %}<span class="muted">Con {{ fmt(s.r4.final_n) }} afiliados se recomienda CSV: sale en segundos;
+      Excel tarda minutos y pasadas 1.048.576 filas sigue en otra hoja.</span>{% endif %}</div>
+  <div class="dl" style="margin-top:10px">{% for clave, (nombre, _f, cuantos) in descargas.items() %}
+    <button class="btn sec" name="clave" value="{{ clave }}" type="submit" {{ '' if cuantos else 'disabled' }}><span>{{
+        nombre }}</span><span>{{ fmt(cuantos) }}</span></button>{% endfor %}
+  </div>
+</form>
+<h3>Archivos por municipio e IPS</h3>
+<p class="muted">Un archivo por régimen, municipio e IPS asignada, con el nombre «BD &lt;régimen&gt; - &lt;municipio&gt;
+  &lt;IPS&gt;». En los municipios con varios prestadores (Caucasia, El Bagre, Nechí, Quibdó, Zaragoza y Promedan) los
+  archivos salen por prestador y servicio, como en las consultas del área; un afiliado puede estar en más de un archivo.
+  Use el botón de cada archivo o descargue todo en un ZIP (una carpeta por municipio). Si la base no trae el nombre de
+  la IPS, se usa su código.</p>
+{% if municipios %}
+<form method="get" action="{{ url_for('descargar_zip') }}" class="row">
+  <label class="row">Formato <select name="formato">
+      <option value="xlsx" {{ '' if grande else 'selected' }}>Excel (.xlsx)</option>
+      <option value="csv" {{ 'selected' if grande else '' }}>CSV</option>
+    </select></label>
+  <button class="btn" type="submit">Descargar todo (ZIP)</button>
+  <a class="btn sec" href="#envios">Enviar por correo a los municipios</a>
+  <span class="muted">{{ fmt(municipios|length) }} municipios · {{ fmt(n_archivos) }} archivos</span>
+</form>
+{% for m in municipios %}
+<details class="mun">
+  <summary>{{ m.nombre }} <span class="muted">· {{ fmt(m.afiliados) }} afiliado{{ '' if m.afiliados == 1 else 's' }} ·
+      {{ m.archivos|length }} archivo{{ '' if m.archivos|length == 1 else 's' }}</span></summary>
+  {% for a in m.archivos %}<div class="file"><span>{{ a.nombre }} <span class="muted">({{ fmt(a.afiliados)
+        }})</span></span>
+    <span class="row"><a class="mini" style="text-decoration:none;padding:3px 9px"
+        href="{{ url_for(a.ruta, formato='xlsx', **a.params) }}">Excel</a>
+      <a class="mini" style="text-decoration:none;padding:3px 9px"
+        href="{{ url_for(a.ruta, formato='csv', **a.params) }}">CSV</a></span>
+  </div>{% endfor %}
+  <div class="row" style="margin:6px 0"><a class="mini" style="text-decoration:none;padding:3px 9px"
+      href="{{ url_for('correo_revisar', municipio=m.nombre) }}">Enviar por correo a {{ m.nombre }}</a></div>
+</details>{% endfor %}
+{% else %}<p class="muted">Sin afiliados en la base final.</p>{% endif %}
+<details id="prestadores" class="mun" style="margin-top:14px">
+  <summary>Archivos por prestador: cambiar la tabla <span class="muted">· {{ fmt(s.prestadores|length) }} reglas</span>
+  </summary>
+  <p class="muted">Cada fila dice qué afiliados entran a un archivo: municipio, régimen (o *), IPS incluidas (códigos
+    separados por «;», o *), si entran los que no tienen IPS, si la IPS se cambia en el archivo (IPS_FORZADA) y si el
+    archivo es ADICIONAL (se entrega además de los de municipio e IPS, como Promedan). Varias filas con el mismo nombre
+    de archivo se suman. Descargue la tabla, edítela en Excel y vuelva a cargarla.</p>
+  <form method="post" action="{{ url_for('prestadores_accion') }}" enctype="multipart/form-data" class="row">
+    <a class="mini" href="{{ url_for('prestadores_csv') }}" style="text-decoration:none;padding:3px 9px">Descargar
+      (CSV)</a>
+    <input type="file" name="csv_prestadores" accept=".csv"><button class="mini" name="accion" value="importar"
+      type="submit">Cargar (CSV)</button>
+    <button class="mini" name="accion" value="restablecer" type="submit">Volver a la inicial</button>
+  </form>
+</details>
+
+<h3 id="envios">Envíos por correo</h3>
+<p class="muted">Cada municipio recibe un correo con todos sus archivos (por ejemplo, Amalfi subsidiado y contributivo).
+  Escriba o cambie los correos directamente en la tabla y pulse «Guardar correos». Para ver un correo completo antes de
+  enviarlo, pulse «Ver y enviar». {{ listos }} de {{ correos|length }} correos tienen destino.</p>
+<form method="post" action="{{ url_for('correo_contactos') }}" enctype="multipart/form-data" id="libreta">
+  <button type="submit" name="accion" value="guardar" class="sr" tabindex="-1" aria-hidden="true"></button>
+  <div class="row">
+    <button class="btn" name="accion" value="guardar" type="submit">Guardar correos</button>
+    <a class="btn" href="{{ url_for('correo_revisar') }}">Revisar y enviar a todos ({{ listos }})</a>
+    <button class="mini" name="accion" value="agregar" type="submit">+ Agregar fila</button>
+    <a class="mini" href="{{ url_for('contactos_csv') }}" style="text-decoration:none;padding:3px 9px">Descargar correos (CSV)</a>
+    <input type="file" name="csv_contactos" accept=".csv,.xlsx"><button class="mini" name="accion" value="importar" type="submit">Cargar (CSV)</button>
+  </div>
+  <div class="tw" style="max-height:520px;margin-top:8px">
+    <table>
+      <thead><tr><th>Municipio</th><th>Régimen</th><th>Para</th><th>CC</th><th>Asunto propio<br><span class="muted">(opcional)</span></th>
+          <th>Mensaje propio<br><span class="muted">(opcional)</span></th><th>Qué lleva</th><th>Estado</th><th></th></tr></thead>
+      <tbody>{% for f in filas %}{% set c = f.c %}{% set k = f.correo %}<tr>
+          <td>{% if c.nombre or c.mun %}<b>{{ c.nombre or (c.dep ~ '-' ~ c.mun) }}</b>
+            <input type="hidden" name="c_dep" value="{{ c.dep }}"><input type="hidden" name="c_mun" value="{{ c.mun }}">
+            <input type="hidden" name="c_nombre" value="{{ c.nombre }}">{% if c.mun %}<br><span class="muted">{{ c.dep }}-{{ c.mun }}</span>{% endif %}
+            {% else %}<input type="text" name="c_nombre" value="" size="14" placeholder="Municipio">
+            <br><input type="text" name="c_dep" value="" size="2" placeholder="Depto."> <input type="text" name="c_mun" value="" size="3" placeholder="Mun.">{% endif %}</td>
+          <td><select name="c_reg">{% for o in ['*','SUBSIDIADO','CONTRIBUTIVO'] %}<option value="{{ o }}" {{ 'selected' if o==c.reg }}>{{ 'Los dos' if o == '*' else o|capitalize }}</option>{% endfor %}</select></td>
+          <td><input type="text" name="c_para" value="{{ c.para }}" size="26" placeholder="correo@municipio.gov.co"></td>
+          <td><input type="text" name="c_cc" value="{{ c.cc }}" size="18"></td>
+          <td><input type="text" name="c_asunto" value="{{ c.asunto }}" size="16"></td>
+          <td><textarea name="c_mensaje" rows="1" cols="18">{{ c.mensaje }}</textarea></td>
+          <td>{% if k %}{{ k.archivos|length }} archivo{{ '' if k.archivos|length == 1 else 's' }} · {{ fmt(k.afiliados) }} afiliados
+            <br><span class="muted">{{ k.regimenes|join(' y ')|lower }}</span>{% else %}<span class="muted">No está en este ciclo</span>{% endif %}</td>
+          <td>{% if not k %}{% elif k.problema %}<span class="chip" style="color:var(--bad)">{{ k.problema }}</span>
+            {% elif k.enviado %}<span class="chip" style="color:var(--ok)">{{ k.enviado.ESTADO }} · {{ k.enviado.FECHA[11:16] }}</span>
+            {% else %}<span class="chip">Listo</span>{% endif %}</td>
+          <td>{% if k %}<a class="mini" style="text-decoration:none;padding:3px 9px;white-space:nowrap" href="{{ url_for('correo_revisar', id=k.id) }}">Ver y enviar</a>{% endif %}
+            {% if not f.nuevo %}<button class="mini" name="accion" value="quitar:{{ loop.index0 }}" type="submit">Quitar</button>{% endif %}</td>
+        </tr>{% endfor %}</tbody>
+    </table>
+  </div>
+  <p class="muted">Varios correos se separan con «;». Si un municipio tiene un contacto para subsidiado y otro para
+    contributivo, elija el régimen en su fila y agregue otra fila para el otro: sale un correo para cada uno. Los correos
+    se guardan en este equipo ({{ carpeta }}) para el próximo mes.</p>
+</form>
+<form method="post" action="{{ url_for('correo_ajustes') }}" id="forma">
+  <h3 id="plantilla">Mensaje del correo</h3>
+  <p class="muted">Es el mismo para todos los municipios. Si un municipio necesita uno propio, escríbalo en su fila de la
+    tabla de arriba. Campos que se llenan solos:
+    {% for k, txt in campos.items() %}<span class="chip" title="{{ txt }}">{{ '{' ~ k ~ '}' }}</span> {% endfor %}</p>
+  <label>Asunto<br><input type="text" name="asunto" value="{{ aj.asunto }}" style="width:100%"></label>
+  <label>Mensaje<br><textarea name="mensaje" rows="10" style="width:100%">{{ aj.mensaje }}</textarea></label>
+  <h3>Forma de envío</h3>
+  {% for k, txt in formas.items() %}<label class="row" style="margin:4px 0"><input type="radio" name="forma" value="{{ k }}"
+      {{ 'checked' if aj.forma == k }} {{ 'disabled' if k.startswith('outlook') and not outlook }}> {{ txt }}{% if k.startswith('outlook') and not outlook %}
+    <span class="muted">(no se encontró Outlook de escritorio en este equipo)</span>{% endif %}</label>{% endfor %}
+  <p class="muted">Outlook de escritorio: en Windows funciona con el Outlook clásico; en Mac, con el Outlook heredado
+    (en Outlook, desactive «Nuevo Outlook»). La primera vez, el Mac pide permiso para que esta aplicación use Outlook:
+    pulse «Aceptar». Outlook debe estar abierto y con su cuenta iniciada.</p>
+  <details class="mun" {{ 'open' if aj.forma == 'smtp' }}>
+    <summary>Datos de la cuenta (solo para «Cuenta de Outlook / Office 365 por SMTP»)</summary>
+    <div class="row" style="margin-top:8px">
+      <label>Servidor <input type="text" name="host" value="{{ aj.host }}" size="22"></label>
+      <label>Puerto <input type="text" name="puerto" value="{{ aj.puerto }}" size="4"></label>
+      <label>Usuario (su correo) <input type="text" name="usuario" value="{{ aj.usuario }}" size="28" autocomplete="username"></label>
+      <label>Clave <input type="password" name="clave" value="" size="18" autocomplete="current-password"
+          placeholder="{{ 'guardada en esta sesión' if con_clave else '' }}"></label>
+      {% if con_clave %}<label class="row"><input type="checkbox" name="olvidar_clave" value="1"> Olvidar la clave</label>{% endif %}
+    </div>
+    <div class="row" style="margin-top:6px"><label>Enviar como (opcional, si tiene permiso sobre otro buzón)
+        <input type="text" name="remitente" value="{{ aj.remitente }}" size="28"></label></div>
+    <p class="muted">La clave solo vive en la memoria de esta sesión: nunca se guarda en el disco ni en el código. Para
+      Outlook / Office 365 use smtp.office365.com y el puerto 587. Desde finales de diciembre de 2026 Microsoft apaga por
+      defecto el «SMTP autenticado»: si el servidor rechaza la clave, pida al área de TI que lo active para su buzón, o
+      use «Outlook de escritorio» o los borradores .eml, que no necesitan clave.</p>
+  </details>
+  <div class="row" style="margin-top:10px">
+    <label class="row">Adjuntar como <select name="formato">
+        <option value="xlsx" {{ 'selected' if aj.formato != 'csv' }}>Excel (.xlsx)</option>
+        <option value="csv" {{ 'selected' if aj.formato == 'csv' }}>CSV</option></select></label>
+    <label class="row"><input type="checkbox" name="zip" value="1" {{ 'checked' if aj.zip }}> Comprimir los archivos de cada correo en un ZIP</label>
+  </div>
+
+  <div class="row" style="margin-top:8px">
+    <button class="btn" name="accion" value="guardar" type="submit">Guardar</button>
+    <button class="mini" name="accion" value="probar" type="submit">Guardar y probar la conexión</button>
+    <button class="mini" name="accion" value="restablecer" type="submit">Volver al mensaje inicial</button>
+  </div>
+</form>
+
+<h3 id="registro">Registro de envíos</h3>
+{% if registro %}<p class="muted">Últimos {{ registro|length }} envíos hechos desde este equipo (no contiene datos de afiliados).
+  <a href="{{ url_for('registro_csv') }}">Descargar el registro completo (CSV)</a></p>
+<div class="tw" style="max-height:300px">
+  <table>
+    <thead><tr><th>Fecha</th><th>Municipio</th><th>Régimen</th><th>Para</th><th>Archivos</th><th>Forma</th><th>Estado</th><th>Detalle</th></tr></thead>
+    <tbody>{% for r in registro %}<tr><td>{{ r.FECHA }}</td><td>{{ r.MUNICIPIO }}</td><td>{{ r.REGIMEN }}</td><td>{{ r.PARA }}</td>
+        <td>{{ r.ARCHIVOS }}</td><td>{{ r.FORMA }}</td><td>{{ r.ESTADO }}</td><td>{{ r.DETALLE }}</td></tr>{% endfor %}</tbody>
+  </table>
+</div>{% else %}<p class="muted">Todavía no se ha enviado ningún correo desde este equipo.</p>{% endif %}
+<div class="row" style="margin-top:20px"><a class="btn sec" href="{{ url_for('paso', n=5) }}">Atrás</a></div>
+{% endblock %}

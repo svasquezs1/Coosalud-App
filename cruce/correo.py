@@ -1,4 +1,4 @@
-"""Envío por correo de los archivos por municipio (paso 5).
+"""Envío por correo de los archivos por municipio (paso 6).
 
 Piezas puras y fáciles de probar:
 - la libreta de contactos (municipio [+ régimen] -> correos, con asunto y mensaje propios opcionales),

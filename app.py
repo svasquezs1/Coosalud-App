@@ -49,7 +49,7 @@ USUARIO_LOCAL = usuario_del_equipo() if os.environ.get("CRUCE_HOST", "127.0.0.1"
 ESCRITORIO = {"abrir": None, "guardar": None, "llave": None}
 FILAS_EXCEL_RAPIDO = 200_000      # por encima, se sugiere CSV (Excel escribe unas 6.000 filas por segundo)
 
-PASOS = [(1, "Cargar archivos"), (2, "Cruce con BDUA"), (3, "IPS por municipio"), (4, "Documentos y contactos"), (5, "Resumen y descargas")]
+PASOS = [(1, "Cargar archivos"), (2, "Cruce con BDUA"), (3, "IPS por municipio"), (4, "Documentos y contactos"), (5, "Resumen"), (6, "Descargas y envíos")]
 
 
 # ------------------------------------------------------------------ sesión, acceso y cabeceras
@@ -186,7 +186,7 @@ def inicio():
 
 @app.get("/paso/<int:n>")
 def paso(n: int):
-    if n < 1 or n > 5:
+    if n < 1 or n > 6:
         abort(404)
     s: Sesion = g.s
     if n > s.paso_max:
@@ -232,8 +232,10 @@ def paso(n: int):
     elif n == 5:
         r4 = s.r4
         top = r4.final.contar_por(f"CASE WHEN {_txt('IPS_ASIGNADA')} = '' THEN '(vacía)' ELSE {_txt('IPS_ASIGNADA')} END")[:10]
-        ctx.update(top=top, tope=top[0][1] if top else 1, descargas=_descargas(s),
-                   municipios=(mun := _municipios(s)), n_archivos=sum(len(m['archivos']) for m in mun))
+        ctx.update(top=top, tope=top[0][1] if top else 1, resumen=_resumen(s).itertuples(index=False))
+    elif n == 6:
+        ctx.update(descargas=_descargas(s), municipios=(mun := _municipios(s)), n_archivos=sum(len(m['archivos']) for m in mun),
+                   **_contexto_correo(s, mun))
     return render_template(f"paso{n}.html", **ctx)
 
 
@@ -565,11 +567,11 @@ def accion_4():
             avisar("err", "Elija la fecha de referencia."); return redirect(url_for("paso", n=4))
         s.invalidar_desde(5)
         s.r4 = P.revisar_documentos_y_contactos(s.r3.base, s.reglas_doc, ref, s.excluir_cn, s.nac_headers)
-        s.paso_max = max(s.paso_max, 5)
+        s.paso_max = max(s.paso_max, 6)      # el resumen (5) y las descargas y envíos (6)
     return redirect(url_for("paso", n=4) + ("#resultados" if accion == "ejecutar" else ""))
 
 
-# ------------------------------------------------------------------ paso 5: descargas
+# ------------------------------------------------------------------ paso 6: descargas
 def _resumen(s: Sesion) -> pd.DataFrame:
     a, b, c = s.r2, s.r3, s.r4
     filas = [("Filas recibidas del nivel nacional", a.total), ("Con estado vigente", a.vigentes), ("Con otro estado", a.no_vigentes),
@@ -595,7 +597,7 @@ def _descargas(s: Sesion) -> dict:
     }
 
 @app.get("/descargar")
-@requiere_paso(5)
+@requiere_paso(6)
 def descargar():
     s: Sesion = g.s; clave = request.args.get("clave", ""); formato = "csv" if request.args.get("formato") == "csv" else "xlsx"
     d = _descargas(s)
@@ -604,7 +606,7 @@ def descargar():
     return _entregar(d[clave][1](), formato, f"{clave}_{dt.date.today().isoformat()}.{formato}")
 
 
-# ------------------------------------------------------------------ paso 5: archivos por municipio e IPS (HU-28, HU-29)
+# ------------------------------------------------------------------ paso 6: archivos por municipio e IPS (HU-28, HU-29)
 def _municipios(s: Sesion) -> list[dict]:
     """Carpetas (municipio o «VARIOS MUNICIPIOS») con sus archivos, listos para mostrar.
     Los municipios con prestadores definidos salen por prestador; los demás, por régimen e IPS."""
@@ -646,7 +648,7 @@ def _entregar(tabla, formato: str, nombre: str) -> Response:
         if ruta:
             a_archivo(tabla, ruta, formato)
             avisar("ok", f"Archivo guardado: {ruta}")
-        return redirect(_volver(url_for("paso", n=5)))
+        return redirect(_volver(url_for("paso", n=6)))
     datos, mime = a_bytes(tabla, formato)
     return _descarga(datos, mime, nombre)
 
@@ -657,7 +659,7 @@ def _descarga(datos: bytes, mime: str, nombre: str) -> Response:
 
 
 @app.get("/descargar_municipio")
-@requiere_paso(5)
+@requiere_paso(6)
 def descargar_municipio():
     s: Sesion = g.s; formato = "csv" if request.args.get("formato") == "csv" else "xlsx"
     q = {k: request.args.get(k, "") for k in ("reg", "dep", "mun", "ips")}
@@ -673,7 +675,7 @@ def descargar_municipio():
 
 
 @app.get("/descargar_prestador")
-@requiere_paso(5)
+@requiere_paso(6)
 def descargar_prestador():
     s: Sesion = g.s; formato = "csv" if request.args.get("formato") == "csv" else "xlsx"
     archivo = request.args.get("archivo", "")
@@ -688,7 +690,7 @@ def descargar_prestador():
 
 
 @app.get("/descargar_zip")
-@requiere_paso(5)
+@requiere_paso(6)
 def descargar_zip():
     """Todos los archivos por municipio en un solo ZIP (una carpeta por municipio). Se arma en memoria."""
     s: Sesion = g.s; formato = "csv" if request.args.get("formato") == "csv" else "xlsx"
@@ -718,13 +720,13 @@ def descargar_zip():
             with open(ruta, "wb") as f:
                 escribir(f)
             avisar("ok", f"Archivo guardado: {ruta}")
-        return redirect(_volver(url_for("paso", n=5)))
+        return redirect(_volver(url_for("paso", n=6)))
     buf = io.BytesIO()
     escribir(buf)
     return _descarga(buf.getvalue(), "application/zip", nombre)
 
 
-# ------------------------------------------------------------------ paso 5: envío por correo a cada municipio
+# ------------------------------------------------------------------ paso 6: envío por correo a cada municipio
 FORMAS_ENVIO = {"outlook": "Outlook de escritorio: se envía y queda en «Elementos enviados» (sin clave)",
                 "outlook_borrador": "Outlook de escritorio: se deja en «Borradores» para revisarlo y enviarlo desde Outlook",
                 "smtp": "Cuenta de Outlook / Office 365 por SMTP (usuario y clave)",
@@ -759,13 +761,13 @@ def _clave(s: Sesion) -> str:
     return s.clave_smtp or os.environ.get("CRUCE_SMTP_CLAVE", "")
 
 
-def _correos(s: Sesion) -> list[dict]:
+def _correos(s: Sesion, municipios: list[dict] | None = None) -> list[dict]:
     """Un correo por municipio con todos sus archivos (p. ej. Amalfi subsidiado y contributivo). Si la libreta tiene
     un contacto distinto por régimen, ese municipio sale en un correo por contacto."""
     aj = _ajustes(s)
     enviados = {e["ID"]: e for e in s.envios if e.get("OK")}
     salida = []
-    for carpeta in _municipios(s):
+    for carpeta in (municipios if municipios is not None else _municipios(s)):
         grupos: dict[str, tuple[dict | None, list]] = {}
         for a in carpeta["archivos"]:
             c = E.buscar_contacto(s.contactos, carpeta["dep"], carpeta["mun"], carpeta["nombre"], a["reg"])
@@ -780,7 +782,7 @@ def _correos(s: Sesion) -> list[dict]:
             cc, malos_cc = E.lista_correos(c["cc"] if c else "")
             problema = (f"Correo no válido: {', '.join(malos + malos_cc)}" if malos or malos_cc else
                         "No tiene correo en la libreta" if not para else None)
-            salida.append(dict(id=id_, municipio=carpeta["nombre"], dep=carpeta["dep"], mun=carpeta["mun"], regimenes=regs,
+            salida.append(dict(id=id_, contacto=c, municipio=carpeta["nombre"], dep=carpeta["dep"], mun=carpeta["mun"], regimenes=regs,
                                archivos=archivos, afiliados=afiliados, para=para, cc=cc, problema=problema,
                                asunto=E.una_linea(E.rellenar((c and c["asunto"]) or aj["asunto"], campos)),
                                cuerpo=E.rellenar((c and c["mensaje"]) or aj["mensaje"], campos),
@@ -818,29 +820,40 @@ def _remitente(aj: dict) -> str:
     return (aj.get("remitente") or aj.get("usuario") or "").strip()
 
 
-@app.get("/paso/5/correo")
-@requiere_paso(5)
+@app.get("/paso/6/correo")
 def correo():
-    s: Sesion = g.s
+    return redirect(url_for("paso", n=6) + "#envios")
+
+
+def _contexto_correo(s: Sesion, municipios: list[dict]) -> dict:
+    """Lo que muestra la parte de envíos del paso 6: una fila por contacto de la libreta (y por cada municipio del
+    ciclo que aún no tiene), con su correo listo para editar y lo que llevará el correo."""
     aj = _ajustes(s)
-    correos = _correos(s)
+    correos = _correos(s, municipios)
+    por_contacto = {id(c["contacto"]): c for c in correos if c["contacto"] is not None}
+    sin_contacto = {c["municipio"]: c for c in correos if c["contacto"] is None}
+    filas = [dict(c=c, correo=por_contacto.get(id(c)), nuevo=False) for c in s.contactos]
     con_libreta = {(c["dep"], c["mun"]) for c in s.contactos if c["mun"]} | {E.normalizar(c["nombre"]) for c in s.contactos if not c["mun"]}
-    faltantes = [E.contacto(m["dep"], m["mun"], m["nombre"]) for m in _municipios(s)
-                 if (m["dep"], m["mun"]) not in con_libreta and E.normalizar(m["nombre"]) not in con_libreta]
+    for m in municipios:
+        if (m["dep"], m["mun"]) not in con_libreta and E.normalizar(m["nombre"]) not in con_libreta:
+            filas.append(dict(c=E.contacto(m["dep"], m["mun"], m["nombre"]), correo=sin_contacto.get(m["nombre"]), nuevo=True))
+        elif m["nombre"] in sin_contacto:       # tiene contacto solo para un régimen: el otro queda sin correo
+            filas.append(dict(c=E.contacto(m["dep"], m["mun"], m["nombre"]), correo=sin_contacto[m["nombre"]], nuevo=True))
+    filas.sort(key=lambda f: (f["correo"] is None, E.normalizar(f["c"]["nombre"]), f["c"]["reg"]))
     registro = list(reversed(E.leer_registro(_carpeta_correo())))[:200]
-    return render_template("correo.html", n=5, aj=aj, formas=FORMAS_ENVIO, outlook=E.outlook_disponible(), campos=E.CAMPOS,
-                           correos=correos, listos=sum(1 for c in correos if not c["problema"]), faltantes=faltantes,
-                           con_clave=bool(_clave(s)), registro=registro, carpeta=str(_carpeta_correo()))
+    return dict(aj=aj, formas=FORMAS_ENVIO, outlook=E.outlook_disponible(), campos=E.CAMPOS, correos=correos, filas=filas,
+                listos=sum(1 for c in correos if not c["problema"]), con_clave=bool(_clave(s)), registro=registro,
+                carpeta=str(_carpeta_correo()))
 
 
-@app.post("/paso/5/correo/ajustes")
-@requiere_paso(5)
+@app.post("/paso/6/correo/ajustes")
+@requiere_paso(6)
 def correo_ajustes():
     s: Sesion = g.s; aj = _ajustes(s); f = request.form; accion = f.get("accion", "guardar")
     if accion == "restablecer":
         aj.update(asunto=E.ASUNTO_POR_DEFECTO, mensaje=E.MENSAJE_POR_DEFECTO)
         _guardar_en_equipo(s); avisar("ok", "Se restableció el mensaje inicial.")
-        return redirect(url_for("correo") + "#plantilla")
+        return redirect(url_for("paso", n=6) + "#plantilla")
     aj["asunto"] = E.una_linea(f.get("asunto", aj["asunto"])) or E.ASUNTO_POR_DEFECTO
     aj["mensaje"] = f.get("mensaje", aj["mensaje"]).replace("\r\n", "\n").strip() or E.MENSAJE_POR_DEFECTO
     aj["forma"] = f.get("forma") if f.get("forma") in FORMAS_ENVIO else aj["forma"]
@@ -870,11 +883,11 @@ def correo_ajustes():
             avisar("err", str(e))
     else:
         avisar("ok", "Se guardaron el mensaje y la forma de envío.")
-    return redirect(url_for("correo") + "#forma")
+    return redirect(url_for("paso", n=6) + "#forma")
 
 
-@app.post("/paso/5/correo/contactos")
-@requiere_paso(5)
+@app.post("/paso/6/correo/contactos")
+@requiere_paso(6)
 def correo_contactos():
     s: Sesion = g.s; _ajustes(s); f = request.form; accion = f.get("accion", "guardar")
     if accion == "importar":
@@ -887,7 +900,7 @@ def correo_contactos():
             s.contactos = nuevos; avisar("ok", f"Se cargaron {len(nuevos)} contactos.")
         except Exception as e:
             avisar("err", f"No se pudo cargar la libreta: {e}")
-            return redirect(url_for("correo") + "#libreta")
+            return redirect(url_for("paso", n=6) + "#libreta")
     else:
         campos = ("dep", "mun", "nombre", "reg", "para", "cc", "asunto", "mensaje")
         filas = zip(*(f.getlist(f"c_{k}") for k in campos))
@@ -900,24 +913,24 @@ def correo_contactos():
         malos = [x for c in s.contactos for x in E.lista_correos(c["para"])[1] + E.lista_correos(c["cc"])[1]]
         avisar("err" if malos else "ok", f"Revise estos correos: {', '.join(malos)}" if malos else "Se guardó la libreta de contactos.")
     _guardar_en_equipo(s)
-    return redirect(url_for("correo") + "#libreta")
+    return redirect(url_for("paso", n=6) + "#libreta")
 
 
 @app.get("/contactos_municipios.csv")
-@requiere_paso(5)
+@requiere_paso(6)
 def contactos_csv():
     _ajustes(g.s)
     return _descarga(E.contactos_a_csv(g.s.contactos), "text/csv; charset=utf-8", "contactos_municipios.csv")
 
 
 @app.get("/registro_envios.csv")
-@requiere_paso(5)
+@requiere_paso(6)
 def registro_csv():
     return _descarga(E.registro_a_csv(E.leer_registro(_carpeta_correo())), "text/csv; charset=utf-8", "registro_envios.csv")
 
 
-@app.get("/paso/5/correo/revisar")
-@requiere_paso(5)
+@app.get("/paso/6/correo/revisar")
+@requiere_paso(6)
 def correo_revisar():
     """Vista previa antes de enviar: de un municipio (o un correo) o de todos, con casillas para elegir cuáles salen."""
     s: Sesion = g.s; aj = _ajustes(s)
@@ -928,19 +941,19 @@ def correo_revisar():
         correos = [c for c in correos if c["municipio"] == request.args["municipio"]]
     if not correos:
         abort(404)
-    return render_template("correo_revisar.html", n=5, aj=aj, correos=correos, forma=FORMAS_ENVIO[aj["forma"]],
+    return render_template("correo_revisar.html", n=6, aj=aj, correos=correos, forma=FORMAS_ENVIO[aj["forma"]],
                            remitente=_remitente(aj), con_clave=bool(_clave(s)), todos=not request.args)
 
 
-@app.post("/paso/5/correo/enviar")
-@requiere_paso(5)
+@app.post("/paso/6/correo/enviar")
+@requiere_paso(6)
 def correo_enviar():
     s: Sesion = g.s; aj = _ajustes(s)
     elegidos = set(request.form.getlist("id"))
     correos = [c for c in _correos(s) if c["id"] in elegidos and not c["problema"]]
     if not correos:
         avisar("err", "No hay correos listos para enviar: marque al menos uno que tenga correo de destino.")
-        return redirect(_volver(url_for("correo")))
+        return redirect(_volver(url_for("paso", n=6)))
     forma, formato, comprimir = aj["forma"], aj["formato"], bool(aj["zip"])
     limite = E.MAX_MB_POR_DEFECTO
     filas, borradores = [], []
@@ -979,7 +992,7 @@ def correo_enviar():
                     anotar(c, "Error", str(err))
     except E.ErrorEnvio as err:
         avisar("err", str(err))
-        return redirect(_volver(url_for("correo")))
+        return redirect(_volver(url_for("paso", n=6)))
     finally:
         if filas:
             s.envios.extend(filas)
@@ -1005,9 +1018,9 @@ def correo_enviar():
                 with open(ruta, "wb") as f_:
                     f_.write(datos)
                 avisar("ok", f"Borradores guardados en {ruta}. Ábralos con doble clic en Outlook y pulse Enviar.")
-            return redirect(url_for("correo") + "#registro")
+            return redirect(url_for("paso", n=6) + "#registro")
         return _descarga(datos, "message/rfc822" if nombre.endswith(".eml") else "application/zip", nombre)
-    return redirect(url_for("correo") + "#registro")
+    return redirect(url_for("paso", n=6) + "#registro")
 
 
 class _nada:
@@ -1031,8 +1044,8 @@ def prestadores_csv():
     return Response(datos, mimetype=mime, headers={"Content-Disposition": "attachment; filename=archivos_por_prestador.csv"})
 
 
-@app.post("/paso/5/prestadores")
-@requiere_paso(5)
+@app.post("/paso/6/prestadores")
+@requiere_paso(6)
 def prestadores_accion():
     """Cambiar qué archivos se arman por prestador: se descarga la tabla, se edita en Excel y se vuelve a cargar."""
     s: Sesion = g.s; accion = request.form.get("accion", "")
@@ -1054,7 +1067,7 @@ def prestadores_accion():
             s.prestadores = nuevas; avisar("ok", f"Se cargaron {len(nuevas)} reglas de prestadores.")
         except Exception as e:
             avisar("err", f"No se pudo cargar la tabla de prestadores: {e}")
-    return redirect(url_for("paso", n=5) + "#prestadores")
+    return redirect(url_for("paso", n=6) + "#prestadores")
 
 
 # ------------------------------------------------------------------ varios
