@@ -1,0 +1,27 @@
+{% extends "base.html" %}{% from "_macros.html" import icono %}
+{% block titulo %}Revise antes de enviar{% endblock %}
+{% block bajada %}{% if todos %}Marque los municipios a los que quiere enviar.{% else %}Así saldrá el correo.{% endif %}{% endblock %}
+{% block ayuda %}Solo se envían los marcados. {% if todos %}Los que ya se enviaron en esta sesión salen sin marcar para no repetirlos.{% endif %} Pulse «Ver el correo» para leerlo completo
+antes de enviarlo.{% endblock %}
+{% block contenido %}
+{% if aj.forma == 'smtp' and not con_clave %}<p class="nota ojo">Falta la clave de la cuenta de correo: <a href="{{ url_for('paso', n=6) }}#como-se-envia">escríbala aquí</a> antes de enviar.</p>{% endif %}
+<form method="post" action="{{ url_for('correo_enviar') }}" class="columna" id="enviar" {{ 'data-descarga' if aj.forma == 'eml' }}>
+  {% for c in correos %}
+  <div class="tarjeta contacto">
+    <div class="fila separa"><label class="marca-si"><input type="checkbox" name="id" value="{{ c.id }}"
+          {{ 'checked' if not c.problema and not (todos and c.enviado) }} {{ 'disabled' if c.problema }}>
+        <span class="quien"><b>{{ c.municipio }}</b><span class="nota">{% if c.problema %}<span class="mal">{{ c.problema }}</span>{% else %}{{ c.para|join('; ') }}{% endif %}
+          {% if c.enviado %}· <span class="bien">ya {{ c.enviado.ESTADO|lower }} a las {{ c.enviado.FECHA[11:16] }}</span>{% endif %}</span></span></label>
+      <button class="btn sec con-js" type="button" data-abre="ver-{{ loop.index }}" aria-expanded="{{ 'true' if correos|length == 1 else 'false' }}">Ver el correo{{ icono('flecha') }}</button></div>
+    <div class="vista {{ 'plegado' if correos|length > 1 }}" id="ver-{{ loop.index }}">
+      {% if c.cc %}<p class="nota">CC: {{ c.cc|join('; ') }}</p>{% endif %}<b>{{ c.asunto }}</b>
+      <div class="cuerpo-correo">{{ c.cuerpo }}</div>
+      <p class="nota"><b>Adjuntos:</b>{% for a in c.archivos %}<br>{{ a.nombre }}.{{ aj.formato }} ({{ fmt(a.afiliados) }}){% endfor %}</p>
+    </div>
+  </div>{% endfor %}
+  <p class="nota">Se envía por: {{ forma.split(':')[0] }}{% if remitente and aj.forma == 'smtp' %}, desde {{ remitente }}{% endif %}. Adjuntos en {{ 'CSV' if aj.formato == 'csv' else 'Excel' }}{{ ', comprimidos en un ZIP por correo' if aj.zip }}.
+    <a href="{{ url_for('paso', n=6) }}#como-se-envia">Cambiar</a>. Envíe la información solo a destinatarios autorizados (Ley 1581 de 2012).</p>
+  <div class="fila"><button class="btn" type="submit" data-arriba>{{ icono('correo') }}{{ 'Descargar los borradores marcados' if aj.forma == 'eml' else 'Dejar los marcados en Borradores de Outlook' if aj.forma == 'outlook_borrador' else 'Enviar los marcados' }} <span class="con-js">(<span data-marcados></span>)</span></button>
+    <a class="btn sec" href="{{ url_for('paso', n=6) }}#envios">Volver a los correos</a></div>
+</form>
+{% endblock %}

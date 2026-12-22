@@ -8,4 +8,5 @@ python-calamine>=0.2
 xlsxwriter>=3.2
 waitress>=3.0
 pyodbc>=5.1,<6
+pywin32>=306; sys_platform == "win32"   # enviar correos con el Outlook del equipo
 pytest>=8.0

@@ -1,189 +1,134 @@
 {% extends "base.html" %}
+{% from "_macros.html" import icono, plegable, cargar, bajar, pie %}
 {% macro asignar(falta, opciones) %}
-<form method="post" action="{{ url_for('alias_columnas') }}" class="row ayuda">
+<form method="post" action="{{ url_for('alias_columnas') }}" class="fila asignar">
   <input type="hidden" name="accion" value="asignar"><input type="hidden" name="falta" value="{{ falta }}">
   <span>Falta <b>{{ falta }}</b>. ¿Cuál columna de su archivo es?</span>
   <select name="columna" aria-label="Columna de su archivo para {{ falta }}">{% for o in opciones %}<option>{{ o }}</option>{% endfor %}</select>
-  <button class="mini" type="submit" {{ '' if opciones else 'disabled' }}>Usar esta columna</button>
+  <button class="btn sec" type="submit" {{ '' if opciones else 'disabled' }}>Usar esta columna</button>
 </form>{% endmacro %}
+{% macro archivo(nombre, filas, faltan, que, texto_ok) %}
+<div class="archivo"><span class="{{ 'mal' if faltan else 'bien' }}">{{ icono('ayuda' if faltan else 'listo') }}</span>
+  <span class="nom"><b>{{ nombre }}</b><span class="nota">{{ fmt(filas) }} filas · {% if faltan %}<span class="mal">Faltan columnas: {{ faltan|join(', ') }}</span>{% else %}{{ texto_ok }}{% endif %}</span></span>
+  <form method="post" action="{{ url_for('quitar') }}"><input type="hidden" name="que" value="{{ que }}"><button class="btn sec" type="submit">Quitar</button></form>
+</div>{% endmacro %}
+{% macro cargado_nac() %}{% if s.nac is not none %}
+{{ archivo(s.nac_nombre, s.nac|length, nac_falt, 'nac', 'Columnas requeridas completas') }}
+{% if nac_opc %}<p class="nota ojo">No trae {{ nac_opc|join(', ') }}: no se podrá revisar contactos.</p>{% endif %}
+{% for f in nac_falt %}{{ asignar(f, sug_nac[f]) }}{% endfor %}{% endif %}{% endmacro %}
+{% macro cargado_bdua() %}{% for nombre, t in s.bdua.items() %}
+{{ archivo(nombre, t|length, bdua_falt[nombre], 'bdua:' ~ nombre, 'columnas completas') }}
+{% for f in bdua_falt[nombre] %}{{ asignar(f, sug_bdua[nombre][f]) }}{% endfor %}{% endfor %}{% endmacro %}
+{% block titulo %}Cargar archivos{% endblock %}
+{% block bajada %}Suba la base nacional y las tablas BDUA del mes.{% endblock %}
+{% block ayuda %}Necesita dos cosas: la base que envía el nivel nacional y una o varias tablas BDUA. Sirven archivos Excel (.xlsx) y CSV;
+con millones de filas use CSV. Cuando ambas tengan su chulo verde, siga al cruce.{% endblock %}
 {% block contenido %}
-<h2>1. Cargar archivos</h2>
-<p class="lead">Suba la base que envía el nivel nacional y las tablas BDUA del mes. Acepta Excel (.xlsx) y CSV. Los
-  procesos siguen en orden: primero el cruce, luego la IPS y al final los contactos.</p>
-<fieldset class="source-choice">
-  <legend>¿De dónde desea obtener los datos?</legend>
-  <div class="source-options">
-    <a class="source-option" href="#carga-local"><b>Cargar archivos localmente</b><small>Excel o CSV desde su
-        equipo</small></a>
-    <a class="source-option" href="#sql"><b>Consultar desde SQL Server</b><small>Seleccionar las tablas del
-        mes</small></a>
-  </div>
-</fieldset>
-{% if escritorio %}
-<div id="carga-local" class="grid g2">
-  <form method="post" action="{{ url_for('abrir_del_equipo') }}" class="box"><input type="hidden" name="que" value="nac">
-    <span class="t">Base del nivel nacional (BD_SINERGIA)</span>
-    <button class="btn sec" type="submit">Elegir archivo en el equipo…</button>
-    <p class="muted">CSV o Excel. Con millones de filas use CSV: se lee directo del disco, sin copiarlo.</p></form>
-  <form method="post" action="{{ url_for('abrir_del_equipo') }}" class="box"><input type="hidden" name="que" value="bdua">
-    <span class="t">Tablas BDUA (una o varias)</span>
-    <button class="btn sec" type="submit">Elegir archivos en el equipo…</button>
-    <p class="muted">Puede elegir varias a la vez, o agregar una y luego otra.</p></form>
-</div>
-{% else %}
-<form method="post" action="{{ url_for('subir') }}" enctype="multipart/form-data" id="carga-local">
-  <div class="grid g2">
-    <div class="box"><label class="t" for="nacional">Base del nivel nacional (BD_SINERGIA)</label>
-      <input type="file" id="nacional" name="nacional" accept=".xlsx,.csv">
-    </div>
-    <div class="box"><label class="t" for="bdua">Tablas BDUA (una o varias)</label>
-      <input type="file" id="bdua" name="bdua" accept=".xlsx,.csv" multiple>
-    </div>
-  </div>
-  <div class="row" style="margin-top:12px"><button class="btn sec" type="submit">Subir archivos</button><span
-      class="muted">Puede subir primero un grupo y luego otro.</span></div>
-</form>
-{% endif %}
+<nav class="segmentos" data-pestanas aria-label="De dónde vienen los datos"><a href="#carga-local" {{ 'aria-current=true' if not s.sql }}>Archivos de mi equipo</a><a href="#sql" {{ 'aria-current=true' if s.sql }}>SQL Server</a></nav>
 
-<section id="sql" class="sql-source">
-  <h3>Leer directamente desde SQL Server <span class="muted">· sin subir archivos</span></h3>
-  {% if not sql_ok %}<p class="muted">No se pudo cargar el componente pyodbc en el equipo donde corre la aplicación.
-    Cierre y vuelva a abrir la aplicación con el iniciador para instalar las dependencias, o consulte «Lectura desde SQL
-    Server» del README. También necesita el controlador ODBC de SQL Server instalado por separado; mientras tanto puede
-    subir los archivos.</p>{% endif %}
+<div class="panel {{ 'on' if not s.sql }}" id="carga-local">
+  <div class="dos">
+    <section class="zona">
+      <div><h2>Base nacional</h2><p class="nota">La que envía el nivel nacional (BD_SINERGIA).</p></div>
+      {{ cargado_nac() }}
+      {% if escritorio %}<form method="post" action="{{ url_for('abrir_del_equipo') }}"><input type="hidden" name="que" value="nac">
+        <button class="btn gris grande" type="submit">{{ icono('subir') }}{{ 'Cambiar archivo' if s.nac is not none else 'Elegir archivo' }}</button></form>
+      {% else %}<form method="post" action="{{ url_for('subir') }}" enctype="multipart/form-data" class="grande">{{ cargar('nacional', '', 'Cambiar archivo' if s.nac is not none else 'Elegir archivo', '.xlsx,.csv') }}</form>{% endif %}
+    </section>
+    <section class="zona">
+      <div><h2>Tablas BDUA</h2><p class="nota">Una o varias, juntas o una por una.</p></div>
+      {{ cargado_bdua() }}
+      {% if escritorio %}<form method="post" action="{{ url_for('abrir_del_equipo') }}"><input type="hidden" name="que" value="bdua">
+        <button class="btn gris grande" type="submit">{{ icono('subir') }}{{ 'Agregar otra tabla' if s.bdua else 'Elegir archivos' }}</button></form>
+      {% else %}<form method="post" action="{{ url_for('subir') }}" enctype="multipart/form-data" class="grande">{{ cargar('bdua', '', 'Agregar otra tabla' if s.bdua else 'Elegir archivos', '.xlsx,.csv', True) }}</form>{% endif %}
+    </section>
+  </div>
+</div>
+
+<section class="panel zona {{ 'on' if s.sql }}" id="sql">
+  {% if not sql_ok %}<p class="nota ojo">No se pudo cargar el componente pyodbc en este equipo. Cierre y vuelva a abrir la aplicación con el
+    iniciador para instalar las dependencias, o consulte «Lectura desde SQL Server» del README. También necesita el controlador ODBC de
+    SQL Server. Mientras tanto puede usar «Archivos de mi equipo».</p>{% endif %}
   {% if not s.sql %}
-  <p class="muted">Si deja vacíos el usuario y la clave de SQL, se usa su usuario de Windows: no escribe credenciales.
-    Se listan todas las tablas de la base de datos para que seleccione las dos que corresponden al mes.</p>
-  <form method="post" action="{{ url_for('sql_accion') }}">
+  <form method="post" action="{{ url_for('sql_accion') }}" class="columna">
     <input type="hidden" name="accion" value="buscar">
-    <div class="grid g2">
-      <div class="box"><label class="t" for="sql_servidor">Servidor</label><input type="text" id="sql_servidor"
-          name="servidor" value="{{ sql_def.servidor }}" required></div>
-      <div class="box"><label class="t" for="sql_base">Base de datos</label><input type="text" id="sql_base" name="base"
-          value="{{ sql_def.base }}" required></div>
-      <div class="box"><label class="t" for="sql_usuario">Usuario de SQL (solo si no usa Windows)</label><input
-          type="text" id="sql_usuario" name="usuario" value="{{ sql_def.usuario }}" autocomplete="off">
-        <label class="t" for="sql_clave" style="margin-top:8px">Clave de SQL</label><input type="password"
-          id="sql_clave" name="clave" autocomplete="off">
+    <div class="dos">
+      <label class="campo">Servidor<input type="text" id="sql_servidor" name="servidor" value="{{ sql_def.servidor }}" required></label>
+      <label class="campo">Base de datos<input type="text" id="sql_base" name="base" value="{{ sql_def.base }}" required></label>
+    </div>
+    <details class="simple" {{ 'open' if sql_def.usuario }}><summary>{{ icono('flecha') }}Usar otro usuario y clave</summary>
+      <div class="dos">
+        <label class="campo">Usuario de SQL<input type="text" id="sql_usuario" name="usuario" value="{{ sql_def.usuario }}" autocomplete="off"></label>
+        <label class="campo">Clave de SQL<input type="password" id="sql_clave" name="clave" autocomplete="off"></label>
       </div>
-    </div>
-    <div class="row" style="margin-top:10px"><label class="row"><input type="checkbox" name="confiar" checked> Confiar
-        en el certificado del servidor (solo si TI lo indica)</label>
-      <button class="btn sec" type="submit" {{ '' if sql_ok else 'disabled' }}>Buscar tablas</button>
-    </div>
+      <label class="marca-si"><input type="checkbox" name="confiar" checked> Confiar en el certificado del servidor (solo si TI lo indica)</label>
+    </details>
+    <div class="fila"><button class="btn" type="submit" {{ '' if sql_ok else 'disabled' }}>Buscar tablas</button>
+      <span class="nota">Si no escribe usuario y clave, entra con su usuario de Windows.</span></div>
   </form>
   {% else %}
-  <p class="muted">Servidor <b>{{ s.sql.servidor }}</b> · Base de datos <b>{{ s.sql.base }}</b> · {{ ('usuario de SQL ' ~ s.sql.usuario) if s.sql.usuario else 'su usuario de Windows' }}. Seleccione manualmente dos tablas diferentes del
-    mes; se muestra el esquema y el nombre completo.</p>
-  <form method="post" action="{{ url_for('sql_accion') }}">
+  <p class="nota">Servidor <b>{{ s.sql.servidor }}</b> · Base de datos <b>{{ s.sql.base }}</b> · {{ ('usuario de SQL ' ~ s.sql.usuario) if s.sql.usuario else 'su usuario de Windows' }}</p>
+  <form method="post" action="{{ url_for('sql_accion') }}" class="columna">
     <input type="hidden" name="accion" value="leer">
-    <div class="grid g2">
-      <div class="box"><label class="t" for="sql_tabla_nac">Tabla nacional (SALUS)</label>
+    <div class="dos">
+      <label class="campo">Tabla nacional (SALUS)
         <select id="sql_tabla_nac" name="tabla_nac" required>
           <option value="" selected disabled>Seleccione la tabla nacional (SALUS)</option>{% for t in s.sql.tablas %}
           <option value="{{ t }}">{{ t }}</option>{% endfor %}
-        </select>
-      </div>
-      <div class="box"><label class="t" for="sql_tabla_bdua">Tabla BDUA</label>
+        </select></label>
+      <label class="campo">Tabla BDUA
         <select id="sql_tabla_bdua" name="tabla_bdua" required>
-          <option value="" selected disabled>Seleccione la tabla BDUA</option>{% for t in s.sql.tablas %}<option
-            value="{{ t }}">{{ t }}</option>{% endfor %}
-        </select>
-      </div>
+          <option value="" selected disabled>Seleccione la tabla BDUA</option>{% for t in s.sql.tablas %}
+          <option value="{{ t }}">{{ t }}</option>{% endfor %}
+        </select></label>
+      {% if s.sql.usuario %}<label class="campo">Clave de SQL (no se guarda)<input type="password" id="sql_clave2" name="clave" autocomplete="off"></label>{% endif %}
     </div>
-    {% if s.sql.usuario %}<div class="box" style="margin-top:10px"><label class="t" for="sql_clave2">Clave de SQL (no se
-        guarda)</label><input type="password" id="sql_clave2" name="clave" autocomplete="off"></div>{% endif %}
-    <div class="row" style="margin-top:10px"><button class="btn sec" type="submit">Leer tablas</button>
-      <span class="muted">Puede tardar unos minutos con la base completa.</span>
-    </div>
+    <div class="fila"><button class="btn" type="submit">Leer tablas</button><span class="nota">Puede tardar unos minutos con la base completa.</span></div>
   </form>
-  <form method="post" action="{{ url_for('sql_accion') }}" style="margin-top:8px"><input type="hidden" name="accion"
-      value="restablecer"><button class="mini" type="submit">Cambiar la conexión</button></form>
+  <form method="post" action="{{ url_for('sql_accion') }}"><input type="hidden" name="accion" value="restablecer"><button class="btn sec" type="submit">Cambiar la conexión</button></form>
+  {{ cargado_nac() }}{{ cargado_bdua() }}
   {% endif %}
 </section>
 
-<div class="grid g2" style="margin-top:6px">
-  <div>
-    {% if s.nac is not none %}
-    <div class="file"><span>{{ s.nac_nombre }} · {{ fmt(s.nac|length) }} filas</span>
-      <form method="post" action="{{ url_for('quitar') }}"><input type="hidden" name="que" value="nac"><button
-          class="mini" type="submit">Quitar</button></form>
-    </div>
-    <div class="chips">{% if nac_falt %}<span class="chip bad">Faltan columnas: {{ nac_falt|join(', ') }}</span>{% else
-      %}<span class="chip ok">Columnas requeridas completas</span>{% endif %}
-      {% if nac_opc %}<span class="chip warn">Sin {{ nac_opc|join(', ') }}: no se podrá revisar contactos</span>{% endif
-      %}</div>
-    {% for f in nac_falt %}{{ asignar(f, sug_nac[f]) }}{% endfor %}
-    {% endif %}
-  </div>
-  <div>
-    {% for nombre, t in s.bdua.items() %}
-    <div class="file"><span>{{ nombre }} · {{ fmt(t|length) }} filas
-        {% if bdua_falt[nombre] %}<span class="chip bad">faltan: {{ bdua_falt[nombre]|join(', ') }}</span>{% else
-        %}<span class="chip ok">ok</span>{% endif %}</span>
-      <form method="post" action="{{ url_for('quitar') }}"><input type="hidden" name="que"
-          value="bdua:{{ nombre }}"><button class="mini" type="submit">Quitar</button></form>
-    </div>
-    {% for f in bdua_falt[nombre] %}{{ asignar(f, sug_bdua[nombre][f]) }}{% endfor %}
-    {% endfor %}
-  </div>
-</div>
-
-<details id="alias" style="margin-top:14px" open>
-  <summary><b>Nombres de columnas</b> <span class="muted">· si el nivel nacional cambia el nombre de una columna</span>
-  </summary>
-  <p class="muted">Cada fila dice cómo se llama la columna en el archivo y cómo la reconoce la aplicación. No hace falta
-    tocar el archivo: agregue o cambie una fila y los archivos ya cargados se actualizan solos. Mayúsculas, minúsculas y
-    espacios no importan.</p>
-  <form method="post" action="{{ url_for('alias_columnas') }}" enctype="multipart/form-data">
-    <button type="submit" name="accion" value="guardar" class="sr" tabindex="-1" aria-hidden="true"></button>
-    <div class="row" style="margin-bottom:8px">
-      <button class="mini" name="accion" value="agregar" type="submit">+ Agregar nombre</button>
-      <button class="mini" name="accion" value="guardar" type="submit">Guardar cambios</button>
-      <a class="mini" href="{{ url_for('alias_csv') }}" style="text-decoration:none;padding:3px 9px">Descargar (CSV)</a>
-      <input type="file" name="csv_alias" accept=".csv"><button class="mini" name="accion" value="importar"
-        type="submit">Cargar (CSV)</button>
-      <button class="mini" name="accion" value="restablecer" type="submit">Volver a los iniciales</button>
-    </div>
-    <div class="tw" style="max-height:240px">
-      <table>
-        <thead>
-          <tr>
-            <th>Nombre en el archivo</th>
-            <th>Nombre que usa la aplicación</th>
-            <th></th>
-          </tr>
-        </thead>
-        <tbody>{% for a in s.alias %}<tr>
-            <td><input type="text" name="al_origen" value="{{ a.origen }}" size="28" aria-label="Nombre en el archivo">
-            </td>
-            <td><input type="text" name="al_destino" value="{{ a.destino }}" size="28"
-                aria-label="Nombre que usa la aplicación"></td>
-            <td><button class="mini" name="accion" value="quitar:{{ loop.index0 }}" type="submit">Quitar</button></td>
-          </tr>{% endfor %}</tbody>
-      </table>
-    </div>
-    <p class="muted">La aplicación necesita estas columnas: {{ req_nac|join(', ') }}. Para el cruce con otra llave
-      también puede usar AFL_ID_BDUA.</p>
-  </form>
-</details>
-
 {% if s.nac is not none %}
-<form method="post" action="{{ url_for('continuar_1') }}">
-  <h3>Qué cuenta como afiliado vigente</h3>
+{% set marcados = estados|selectattr(2)|list|length %}
+<form method="post" action="{{ url_for('continuar_1') }}" id="continuar">
+  {% call plegable('vigentes', 'Quién cuenta como afiliado vigente', '%d de %d estados marcados · departamentos %s'|format(marcados, estados|length, s.deps), 'ESTADO' not in s.nac.columns) %}
   {% if 'ESTADO' not in s.nac.columns %}
-  <p class="muted">Falta la columna ESTADO en la tabla nacional. En «Nombres de columnas», asigne la columna que
-    contiene el estado del afiliado a ESTADO, o cargue la tabla nacional correcta.</p>
+  <p class="nota ojo">Falta la columna ESTADO en la tabla nacional. En «Nombres de columnas», asigne la columna que contiene el estado del
+    afiliado a ESTADO, o cargue la tabla nacional correcta.</p>
   {% else %}
-  <p class="muted">Marque los estados de la base nacional que se consideran vigentes. Esto cambia con los estados nuevos
-    del nivel nacional, así que se confirma con el área antes de usar los resultados.</p>
-  <div class="estados">{% for e, n_, marcado in estados %}<label><input type="checkbox" name="estado" value="{{ e }}" {{ 'checked' if marcado }}> {{ e }} <span class="muted">({{ fmt(n_) }})</span></label>{% endfor %}</div>
+  <p class="nota">Marque los estados de la base nacional que se consideran vigentes. Revíselos si aparecen estados nuevos.</p>
+  <div class="estados">{% for e, n_, marcado in estados %}<label class="marca-si"><input type="checkbox" name="estado" value="{{ e }}" {{ 'checked' if marcado }}><span>{{ e }} <span class="nota">({{ fmt(n_) }})</span></span></label>{% endfor %}</div>
   {% endif %}
-  <h3>Departamentos donde opera Coosalud</h3>
-  <div class="row"><input type="text" name="deps" value="{{ s.deps }}" size="16" aria-label="Departamentos"><span
-      class="muted">Códigos separados por coma. Se incluyen también los afiliados con portabilidad hacia estos
-      departamentos.</span></div>
-  <div class="row" style="margin-top:20px"><button class="btn" type="submit" {{ '' if listo else 'disabled' }}>Continuar al cruce</button></div>
+  <label class="campo corto">Departamentos donde opera Coosalud<input type="text" name="deps" value="{{ s.deps }}"></label>
+  <p class="nota">Códigos separados por coma. También entran los afiliados con portabilidad hacia estos departamentos.</p>
+  {% endcall %}
 </form>
 {% endif %}
+
+{% call plegable('alias', 'Nombres de columnas', 'Solo si el archivo cambió el nombre de una columna') %}
+<p class="nota">Cada fila dice cómo se llama la columna en el archivo y cómo la reconoce la aplicación. No hace falta tocar el archivo.</p>
+<form method="post" action="{{ url_for('alias_columnas') }}" enctype="multipart/form-data" class="columna">
+  <button type="submit" name="accion" value="guardar" class="sr" tabindex="-1" aria-hidden="true"></button>
+  <div class="zona fila">{{ bajar(url_for('alias_csv'), 'Descargar la tabla') }}{{ cargar('csv_alias', 'importar', 'Cargar una tabla') }}</div>
+  <div class="tw">
+    <table>
+      <thead><tr><th>Nombre en el archivo</th><th>Nombre que usa la aplicación</th><th></th></tr></thead>
+      <tbody>{% for a in s.alias %}<tr>
+          <td><input type="text" name="al_origen" value="{{ a.origen }}" aria-label="Nombre en el archivo"></td>
+          <td><input type="text" name="al_destino" value="{{ a.destino }}" aria-label="Nombre que usa la aplicación"></td>
+          <td><button class="btn sec" name="accion" value="quitar:{{ loop.index0 }}" type="submit">Quitar</button></td>
+        </tr>{% endfor %}</tbody>
+    </table>
+  </div>
+  <div class="fila"><button class="btn" name="accion" value="guardar" type="submit">Guardar cambios</button>
+    <button class="btn sec" name="accion" value="agregar" type="submit">Agregar nombre</button>
+    <button class="btn sec" name="accion" value="restablecer" type="submit">Volver a los iniciales</button></div>
+  <p class="nota">La aplicación necesita estas columnas: {{ req_nac|join(', ') }}. Para el cruce con otra llave también puede usar AFL_ID_BDUA.</p>
+</form>
+{% endcall %}
+
+<div class="pie"><span class="nota">{% if not listo %}Para seguir faltan {{ 'la base nacional' if s.nac is none else 'las tablas BDUA' if not s.bdua else 'columnas requeridas' }}{{ ' y las tablas BDUA' if s.nac is none and not s.bdua }}.{% endif %}</span>
+  <button class="btn" type="submit" form="continuar" data-arriba {{ '' if listo else 'disabled' }}>Continuar al cruce</button></div>
 {% endblock %}

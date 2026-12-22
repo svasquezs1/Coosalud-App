@@ -33,7 +33,7 @@ def test_flujo_completo_sin_archivos_temporales(cli):
     r = cli.post("/paso/1/continuar", data={"estado": EST, "deps": "05,17,27"}, follow_redirects=True)
     assert r.request.path == "/paso/2"
     r = cli.post("/paso/2/ejecutar", data={"llave": "tipo_numero"}, follow_redirects=True); h = r.get_data(as_text=True)
-    assert ">522<" in h and ">492<" in h and "no cruzan (5,7%)" in h
+    assert ">522<" in h and ">492<" in h and "no aparecen (5,7%)" in h
     assert "••" in h                                                                      # documentos ocultos por defecto
     cli.post("/mascara"); assert "••" not in cli.get("/paso/2").get_data(as_text=True); cli.post("/mascara")
     r = cli.post("/paso/3/accion", data={"accion": "ejecutar", "aplicar": "1"}, follow_redirects=True); h = r.get_data(as_text=True)
@@ -221,7 +221,7 @@ def test_archivos_por_municipio_e_ips(cli):
     cli.post("/paso/3/accion", data={"accion": "ejecutar", "aplicar": "1"})
     cli.post("/paso/4/accion", data={"accion": "ejecutar", "fecha_ref": "2026-10-15", "excluir_cn": "1", "d_tipo": ["CC", "TI", "RC", "CN"],
                                      "d_min": ["18", "7", "0", ""], "d_max": ["120", "17", "6", ""], "d_dias": ["", "", "", "90"]})
-    h = cli.get("/paso/5").get_data(as_text=True)
+    h = cli.get("/paso/6").get_data(as_text=True)
     assert "Archivos por municipio e IPS" in h and "BD SUBSIDIADO - " in h and "Descargar todo (ZIP)" in h
     z = cli.get("/descargar_zip?formato=csv"); assert z.status_code == 200 and z.mimetype == "application/zip"
     zf = zipfile.ZipFile(io.BytesIO(z.data)); nombres = zf.namelist()
@@ -241,20 +241,20 @@ def test_tabla_de_prestadores_se_descarga_y_se_recarga(cli):
     cli.post("/paso/3/accion", data={"accion": "ejecutar", "aplicar": "1"})
     cli.post("/paso/4/accion", data={"accion": "ejecutar", "fecha_ref": "2026-10-15", "excluir_cn": "1", "d_tipo": ["CC"],
                                      "d_min": ["18"], "d_max": ["120"], "d_dias": [""]})
-    h = cli.get("/paso/5").get_data(as_text=True)
+    h = cli.get("/paso/6").get_data(as_text=True)
     assert 'id="prestadores"' in h and "/archivos_prestadores.csv" in h
     csv_ = cli.get("/archivos_prestadores.csv"); assert csv_.status_code == 200
     t = pd.read_csv(io.BytesIO(csv_.data), dtype=str); assert {"ARCHIVO", "IPS_INCLUIDAS", "INCLUIR_SIN_IPS", "IPS_FORZADA"} <= set(t.columns)
     mini = "ARCHIVO,DEPARTAMENTO,MUNICIPIO,REGIMEN,IPS_INCLUIDAS\nBD PRUEBA,05,1,*,*\n"
-    r = cli.post("/paso/5/prestadores", data={"accion": "importar", "csv_prestadores": (io.BytesIO(mini.encode()), "p.csv")},
+    r = cli.post("/paso/6/prestadores", data={"accion": "importar", "csv_prestadores": (io.BytesIO(mini.encode()), "p.csv")},
                  content_type="multipart/form-data", follow_redirects=True)
     assert "Se cargaron 1 reglas" in r.get_data(as_text=True) and "BD PRUEBA" in r.get_data(as_text=True)
     assert cli.get("/descargar_prestador?archivo=BD+PRUEBA&formato=csv").status_code == 200
     assert cli.get("/descargar_prestador?archivo=NO+EXISTE").status_code == 404
-    r = cli.post("/paso/5/prestadores", data={"accion": "importar", "csv_prestadores": (io.BytesIO(b"X,Y\n1,2\n"), "m.csv")},
+    r = cli.post("/paso/6/prestadores", data={"accion": "importar", "csv_prestadores": (io.BytesIO(b"X,Y\n1,2\n"), "m.csv")},
                  content_type="multipart/form-data", follow_redirects=True)
     assert "faltan las columnas" in r.get_data(as_text=True)
-    cli.post("/paso/5/prestadores", data={"accion": "restablecer"})
+    cli.post("/paso/6/prestadores", data={"accion": "restablecer"})
     assert b"BD CAUCASIA" in cli.get("/archivos_prestadores.csv").data and b"BD PROMEDAN" in cli.get("/archivos_prestadores.csv").data
 
 
@@ -297,3 +297,31 @@ def test_no_redirige_a_sitios_externos(cli):
 def test_nombres_de_archivo_no_salen_de_su_carpeta():
     from cruce.municipios import limpiar_nombre
     assert limpiar_nombre("..") == "_" and limpiar_nombre("../../x") == "x" and limpiar_nombre(" BD  SUBSIDIADO. ") == "BD SUBSIDIADO"
+
+
+def test_ver_cedulas_vuelve_a_la_misma_pagina(cli):
+    """El navegador solo dice de qué página viene si la cabecera lo permite: sin eso se volvía siempre al paso 1."""
+    _al_paso_2(cli); r = cli.post("/paso/1/continuar", data={"estado": EST, "deps": "05,17,27"}, follow_redirects=True)
+    assert r.headers["Referrer-Policy"] == "same-origin"
+    cli.post("/paso/2/ejecutar", data={"llave": "tipo_numero"})
+    r = cli.post("/mascara", headers={"Referer": "http://localhost/paso/2"}, follow_redirects=True); h = r.get_data(as_text=True)
+    assert r.request.path == "/paso/2" and "••" not in h and "Ocultar cédulas" in h
+    assert 'id="tabla-no-cruzan" data-con-cedulas' in h                                       # lo que cambia sin recargar (static/app.js)
+
+
+def test_modo_claro_y_oscuro(cli):
+    assert 'data-modo="claro"' in cli.get("/paso/1").get_data(as_text=True)
+    r = cli.post("/modo", data={"modo": "oscuro"}, headers={"Referer": "http://localhost/paso/1"}, follow_redirects=True)
+    assert r.request.path == "/paso/1" and 'data-modo="oscuro"' in r.get_data(as_text=True)
+    cli.post("/limpiar"); assert 'data-modo="oscuro"' in cli.get("/paso/1").get_data(as_text=True)
+    cli.post("/modo", data={"modo": "otra cosa"}); assert 'data-modo="claro"' in cli.get("/paso/1").get_data(as_text=True)
+
+
+def test_paginas_sin_codigo_en_linea(cli):
+    """La política de seguridad solo admite los archivos de static/: nada de <script> en línea ni atributos on…"""
+    h = cli.get("/paso/1")
+    assert "script-src 'self'" in h.headers["Content-Security-Policy"]
+    for p in (D.parent / "templates").glob("*.html"):
+        t = p.read_text(encoding="utf-8")
+        assert not re.search(r"<script(?![^>]*src=)|<style|\son[a-z]+=", t), p.name
+    assert cli.get("/static/app.js").status_code == 200

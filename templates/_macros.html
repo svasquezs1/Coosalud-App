@@ -1,16 +1,52 @@
-{% macro kpi(n, etiqueta, clase='') %}<div class="kpi {{ clase }}"><b>{{ fmt(n) if n is number else n }}</b><span>{{
-        etiqueta }}</span></div>{% endmacro %}
-{% macro tabla(v) %}
-{% if v.vacia %}<p class="muted">Sin registros.</p>{% else %}
-<div class="tw">
-    <table>
-        <thead>
-            <tr>{% for c in v.cab %}<th>{{ c }}</th>{% endfor %}</tr>
-        </thead>
-        <tbody>{% for f in v.filas %}<tr>{% for x in f %}<td>{{ x }}</td>{% endfor %}</tr>{% endfor %}</tbody>
-    </table>
-</div>
-{% if v.total > v.limite %}<p class="muted">Se muestran {{ v.limite }} de {{ fmt(v.total) }}. Descargue el archivo para
-    ver todo.</p>{% endif %}
-{% endif %}{% endmacro %}
+{# Piezas que se repiten en todas las pestañas #}
+{% macro icono(cual) %}<svg class="ic" aria-hidden="true" viewBox="0 0 24 24">{{ {
+  'subir': '<path d="M12 16V4M7 9l5-5 5 5M4 20h16"/>',
+  'bajar': '<path d="M12 4v12M7 11l5 5 5-5M4 20h16"/>',
+  'ojo': '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  'flecha': '<path d="M9 6l6 6-6 6"/>',
+  'listo': '<path d="M5 13l4 4L19 7"/>',
+  'ayuda': '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .8-1 1.7M12 17h.01"/>',
+  'correo': '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/>',
+  'menu': '<path d="M4 7h16M4 12h16M4 17h16"/>',
+  'luna': '<path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5z"/>',
+  'sol': '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.4 1.4M17.6 17.6L19 19M5 19l1.4-1.4M17.6 6.4L19 5"/>'
+}[cual]|safe }}</svg>{% endmacro %}
+
+{% macro kpi(n, etiqueta, clase='') %}<div class="kpi {{ clase }}"><b>{{ fmt(n) if n is number else n }}</b><span>{{ etiqueta }}</span></div>{% endmacro %}
+
 {% macro chips(d) %}{% for k, v in d.items() %}<span class="chip">{{ k }}: {{ fmt(v) }}</span>{% endfor %}{% endmacro %}
+
+{# Bloque que la persona abre y cierra. Uso: {% call plegable('id', 'Título', 'resumen a la derecha') %}…{% endcall %} #}
+{% macro plegable(id, titulo, resumen='', abierto=False, clase_resumen='nota') %}
+<details class="tarjeta" id="{{ id }}" {{ 'open' if abierto }}>
+  <summary>{{ icono('flecha') }}<span class="tit">{{ titulo }}</span><span class="{{ clase_resumen }}">{{ resumen }}</span></summary>
+  <div class="dentro">{{ caller() }}</div>
+</details>{% endmacro %}
+
+{# Botón de cédulas: muestra u oculta los números sin mover la página (static/app.js) #}
+{% macro boton_cedulas(s) %}<form method="post" action="{{ url_for('alternar_mascara') }}" data-cedulas><button class="btn sec" type="submit">{{ icono('ojo') }}<span data-cedulas-texto>{{ 'Ver cédulas' if s.ocultar_docs else 'Ocultar cédulas' }}</span></button></form>{% endmacro %}
+
+{% macro tabla(v, id) %}
+{% if v.vacia %}<p class="nota">Sin registros.</p>{% else %}
+<div class="tw" id="tabla-{{ id }}" data-con-cedulas>
+  <table>
+    <thead><tr>{% for c in v.cab %}<th>{{ c }}</th>{% endfor %}</tr></thead>
+    <tbody>{% for f in v.filas %}<tr>{% for x in f %}<td>{{ x }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+  </table>
+</div>
+{% if v.total > v.limite %}<p class="nota">Se muestran {{ v.limite }} de {{ fmt(v.total) }}. La lista completa se descarga en el paso 6.</p>{% endif %}
+{% endif %}{% endmacro %}
+
+{# Lista para revisar: cerrada, con la cantidad a la vista #}
+{% macro lista(s, id, titulo, cuantos, descripcion, v, clase='bad') %}
+{% call plegable(id, titulo, fmt(cuantos), False, 'cuenta ' ~ (clase if cuantos else 'ok')) %}
+<div class="fila separa"><p class="nota">{{ descripcion }}</p>{% if not v.vacia %}{{ boton_cedulas(s) }}{% endif %}</div>
+{{ tabla(v, id) }}
+{% endcall %}{% endmacro %}
+
+{# Archivo + botón en uno: al pulsar el botón se elige el archivo y se carga solo (sin JavaScript se ven los dos) #}
+{% macro cargar(campo, accion, texto, tipos='.csv', varios=False) %}<span class="cargar"><input type="file" name="{{ campo }}" accept="{{ tipos }}" aria-label="{{ texto }}" {{ 'multiple' if varios }}><button class="btn gris" type="submit" {% if accion %}name="accion" value="{{ accion }}"{% endif %} data-elegir>{{ icono('subir') }}{{ texto }}</button></span>{% endmacro %}
+
+{% macro bajar(url, texto) %}<a class="btn gris" href="{{ url }}" data-descarga>{{ icono('bajar') }}{{ texto }}</a>{% endmacro %}
+
+{% macro pie(atras=None, seguir=None, texto='') %}<div class="pie"><div>{% if atras %}<a class="btn sec" href="{{ url_for('paso', n=atras) }}">Atrás</a>{% endif %}</div>{% if seguir %}<a class="btn" href="{{ url_for('paso', n=seguir) }}" data-arriba>{{ texto }}</a>{% endif %}</div>{% endmacro %}

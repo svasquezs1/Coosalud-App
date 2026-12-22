@@ -54,6 +54,10 @@ class Sesion:
     fecha_ref: str = ""
     excluir_cn: bool = True
     formato: str = "xlsx"
+    contactos: Optional[list] = None                   # libreta de correos por municipio (None = aún no se lee del equipo)
+    correo: dict = field(default_factory=dict)         # plantilla, forma de envío y conexión (nunca la clave)
+    clave_smtp: str = field(default="", repr=False)    # clave de la cuenta de correo: solo en memoria, nunca en disco
+    envios: list = field(default_factory=list)          # registro de los envíos de esta sesión
     r2: object = None
     r3: object = None
     r4: object = None

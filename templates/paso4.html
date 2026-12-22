@@ -1,64 +1,49 @@
-{% extends "base.html" %}{% from "_macros.html" import kpi, tabla, chips %}{% block contenido %}
-<h2>4. Documentos y contactos</h2>
-<p class="lead">Revisa que el tipo de documento sea coherente con la edad y separa a quién se le puede escribir (celular
-  y correo válidos) para los envíos masivos.</p>
-<form method="post" action="{{ url_for('accion_4') }}">
+{% extends "base.html" %}{% from "_macros.html" import kpi, lista, plegable, pie %}
+{% block titulo %}Documentos y contactos{% endblock %}
+{% block bajada %}{% if s.r4 %}{{ fmt(s.r4.docs|length) }} documentos no corresponden con la edad.{% else %}Revise los documentos y a quién se le puede escribir.{% endif %}{% endblock %}
+{% block ayuda %}Se revisa que el tipo de documento corresponda con la edad, y a quién se le puede escribir porque tiene celular o correo válido.{% endblock %}
+{% block contenido %}
+{% set r = s.r4 %}
+<form method="post" action="{{ url_for('accion_4') }}" class="columna">
   <button type="submit" name="accion" value="guardar" class="sr" tabindex="-1" aria-hidden="true"></button>
-  <h3>Reglas de edad por tipo de documento</h3>
-  <p class="muted">Valores iniciales de referencia. Deben confirmarse con el área; solo la regla de recién nacidos (CN,
-    más de 90 días) aparece hoy en las consultas.</p>
-  <div class="tw" style="max-height:230px">
+  {% call plegable('edades', 'Reglas de edad por documento', '%d tipos'|format(s.reglas_doc|length)) %}
+  <p class="nota">Valores iniciales de referencia: deben confirmarse con el área.</p>
+  <div class="tw">
     <table>
-      <thead>
-        <tr>
-          <th>Tipo</th>
-          <th>Edad mínima (años)</th>
-          <th>Edad máxima (años)</th>
-          <th>Días máximos de vida</th>
-          <th></th>
-        </tr>
-      </thead>
+      <thead><tr><th>Tipo</th><th>Edad mínima (años)</th><th>Edad máxima (años)</th><th>Días máximos de vida</th><th></th></tr></thead>
       <tbody>{% for r in s.reglas_doc %}<tr>
-          <td><input type="text" name="d_tipo" value="{{ r.tipo }}" size="6"></td>
-          <td><input type="text" name="d_min" value="{{ r.min }}" size="6"></td>
-          <td><input type="text" name="d_max" value="{{ r.max }}" size="6"></td>
-          <td><input type="text" name="d_dias" value="{{ r.dias }}" size="6"></td>
-          <td><button class="mini" name="accion" value="quitar:{{ loop.index0 }}" type="submit">Quitar</button></td>
+          <td><input type="text" name="d_tipo" value="{{ r.tipo }}" size="6" aria-label="Tipo"></td>
+          <td><input type="text" name="d_min" value="{{ r.min }}" size="6" aria-label="Edad mínima"></td>
+          <td><input type="text" name="d_max" value="{{ r.max }}" size="6" aria-label="Edad máxima"></td>
+          <td><input type="text" name="d_dias" value="{{ r.dias }}" size="6" aria-label="Días máximos"></td>
+          <td><button class="btn sec" name="accion" value="quitar:{{ loop.index0 }}" type="submit">Quitar</button></td>
         </tr>{% endfor %}</tbody>
     </table>
   </div>
-  <div class="row" style="margin-top:8px"><button class="mini" name="accion" value="agregar" type="submit">+ Agregar
-      tipo</button></div>
-  <div class="row" style="margin-top:12px">
-    <label class="row">Fecha de referencia <input type="date" name="fecha_ref" value="{{ s.fecha_ref }}"></label>
-    <label class="row"><input type="checkbox" name="excluir_cn" value="1" {{ 'checked' if s.excluir_cn }}> Sacar de la
-      base final los CN con más días de los permitidos</label>
-  </div>
-  <div class="row" style="margin-top:12px"><button class="btn" name="accion" value="ejecutar" type="submit">Revisar
-      documentos y contactos</button></div>
+  <div class="fila"><button class="btn" name="accion" value="guardar" type="submit">Guardar cambios</button>
+    <button class="btn sec" name="accion" value="agregar" type="submit">Agregar tipo</button></div>
+  {% endcall %}
+  <section class="tarjeta accion">
+    <div class="fila"><label class="campo">Fecha de referencia<input type="date" name="fecha_ref" value="{{ s.fecha_ref }}"></label>
+      <label class="marca-si"><input type="checkbox" name="excluir_cn" value="1" {{ 'checked' if s.excluir_cn }}> <span>Sacar de la base final los CN con más días de los permitidos</span></label></div>
+    <button class="btn {{ 'sec' if r }}" name="accion" value="ejecutar" type="submit" data-resultado>{{ 'Volver a revisar' if r else 'Revisar documentos y contactos' }}</button>
+  </section>
 </form>
-{% set r = s.r4 %}
 {% if r %}
-<div id="resultados">
-  <h3>Documentos</h3>
-  <div class="kpis">{{ kpi(r.total,'afiliados revisados') }}{{ kpi(r.docs|length,'documentos por revisar (' ~ pct(r.docs|length, r.total) ~ ')','warn' if r.docs|length else 'ok') }}{{ kpi(r.final_n,'en la base final','ok')
-    }}{% if r.excluir_cn %}{{ kpi(r.cn_vencidos,'CN fuera de plazo excluidos') }}{% endif %}</div>
-  {% if por_tipo %}<div class="chips">{% for k, v in por_tipo %}<span class="chip">{{ k }}: {{ fmt(v) }}</span>{% endfor
-    %}</div>{% endif %}
-  {{ tabla(tabla_docs) }}
-  <h3>Contactos para envíos masivos</h3>
-  {% if not r.tiene_contacto %}<div class="msg info">La base no trae las columnas CELULAR y CORREO_ELECTRONICO, así que
-    no se revisaron contactos.</div>
-  {% else %}
-  <div class="kpis">{{ kpi(r.cat.ambos,'con celular y correo válidos','ok') }}{{ kpi(r.cat.solo_cel,'solo celular válido') }}{{ kpi(r.cat.solo_mail,'solo correo válido') }}{{ kpi(r.cat.ninguno,'sin ningún contacto válido','bad' if r.cat.ninguno else 'ok') }}</div>
-  <div class="chips"><span class="chip">Celulares con formato inválido: {{ fmt(r.cat.cel_invalido) }}</span><span
-      class="chip">Correos con formato inválido: {{ fmt(r.cat.mail_invalido) }}</span><span class="chip warn">Celulares
-      compartidos por varios afiliados: {{ fmt(r.celulares_compartidos) }} números en {{ fmt(r.afiliados_cel_compartido)
-      }} afiliados</span></div>
-  <h3>Afiliados sin contacto válido</h3>{{ tabla(tabla_sin) }}
-  {% endif %}
-</div>
+<div class="kpis" id="resultados">{% if r.tiene_contacto %}{{ kpi(r.total - r.cat.ninguno, 'con celular o correo válido (' ~ pct(r.total - r.cat.ninguno, r.total) ~ ')', 'ok') }}{{ kpi(r.cat.ninguno, 'sin ningún contacto válido', 'bad' if r.cat.ninguno else 'ok') }}{% endif %}{{ kpi(r.docs|length, 'documentos por revisar (' ~ pct(r.docs|length, r.total) ~ ')', 'warn' if r.docs|length else 'ok') }}{% if not r.tiene_contacto %}{{ kpi(r.final_n, 'en la base final', 'ok') }}{% endif %}</div>
+{% if not r.tiene_contacto %}<p class="nota ojo">La base no trae las columnas CELULAR y CORREO_ELECTRONICO, así que no se revisaron contactos.</p>{% endif %}
+<h2>Listas para revisar</h2>
+{{ lista(s, 'documentos', 'Documentos que no corresponden con la edad', r.docs|length, 'Por ejemplo, un mayor de edad que sigue con tarjeta de identidad.', tabla_docs, 'warn') }}
+{% if r.tiene_contacto %}{{ lista(s, 'sin-contacto', 'Afiliados sin contacto válido', r.cat.ninguno, 'No tienen celular ni correo al cual escribirles.', tabla_sin) }}{% endif %}
+{% call plegable('numeros', 'Todos los números de este paso') %}
+<dl class="numeros">
+  <div><dt>Afiliados revisados</dt><dd>{{ fmt(r.total) }}</dd></div><div><dt>En la base final</dt><dd>{{ fmt(r.final_n) }}</dd></div>
+  {% if r.excluir_cn %}<div><dt>CN fuera de plazo excluidos</dt><dd>{{ fmt(r.cn_vencidos) }}</dd></div>{% endif %}
+  {% if r.tiene_contacto %}{% for t, v in [('Con celular y correo válidos', r.cat.ambos), ('Solo celular válido', r.cat.solo_cel), ('Solo correo válido', r.cat.solo_mail), ('Sin ningún contacto válido', r.cat.ninguno),
+    ('Celulares con formato inválido', r.cat.cel_invalido), ('Correos con formato inválido', r.cat.mail_invalido), ('Números de celular compartidos', r.celulares_compartidos), ('Afiliados que comparten celular', r.afiliados_cel_compartido)] %}<div><dt>{{ t }}</dt><dd>{{ fmt(v) }}</dd></div>{% endfor %}{% endif %}
+</dl>
+{% if por_tipo %}<p class="nota">Documentos por revisar, por motivo:</p><div class="chips">{% for k, v in por_tipo %}<span class="chip">{{ k }}: {{ fmt(v) }}</span>{% endfor %}</div>{% endif %}
+{% endcall %}
 {% endif %}
-<div class="row" style="margin-top:20px"><a class="btn sec" href="{{ url_for('paso', n=3) }}">Atrás</a>{% if r %}<a
-    class="btn" href="{{ url_for('paso', n=5) }}">Ver resumen</a>{% endif %}</div>
+{{ pie(3, 5 if r else None, 'Continuar al resumen') }}
 {% endblock %}

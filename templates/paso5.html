@@ -1,70 +1,21 @@
-{% extends "base.html" %}{% from "_macros.html" import kpi %}{% block contenido %}
-<h2>5. Resumen y descargas</h2>
-<p class="lead">Resultado del ciclo completo. Los archivos se generan al momento, se envían a su navegador y no se
-  guardan en el servidor.</p>
+{% extends "base.html" %}{% from "_macros.html" import kpi, plegable, pie %}
+{% block titulo %}Resumen{% endblock %}
+{% block bajada %}La base final quedó con {{ fmt(s.r4.final_n) }} afiliados.{% endblock %}
+{% block ayuda %}Es el resultado de todo el ciclo. Desde los pendientes puede ir directo a cada lista. Los archivos y los correos están en el paso 6.{% endblock %}
+{% block contenido %}
 {% set a = s.r2 %}{% set b = s.r3 %}{% set c = s.r4 %}
-<div class="kpis">{{ kpi(a.total,'filas recibidas del nivel nacional') }}{{ kpi(c.final_n,'afiliados en la base final','ok') }}{{ kpi(a.no_cruzan|length,'vigentes que no cruzan con BDUA','bad' if a.no_cruzan|length else 'ok') }}{{
-  kpi(b.por_corregir|length,'IPS por corregir','bad' if b.por_corregir|length else 'ok') }}{{ kpi(b.sin_regla_total,'en municipios sin regla','warn') }}{{ kpi(c.docs|length,'documentos por revisar','warn') }}{{ kpi(c.cat.ninguno,'sin contacto válido') }}</div>
-<h3>Afiliados por IPS (10 con más afiliados)</h3>
-<div class="bars">{% for k, n_ in top %}<div class="b"><span>{{ k }}</span>
-    <div class="track">
-      <div class="fill" style="width:{{ [2, 100 * n_ / tope]|max }}%"></div>
-    </div><span>{{ fmt(n_) }}</span>
-  </div>{% endfor %}</div>
-<form method="get" action="{{ url_for('descargar') }}">
-  <div class="row" style="margin-top:14px"><label class="row">Formato de descarga
-      <select name="formato">
-        <option value="xlsx" {{ '' if grande else 'selected' }}>Excel (.xlsx)</option>
-        <option value="csv" {{ 'selected' if grande else '' }}>CSV</option>
-      </select></label>{% if grande %}<span class="muted">Con {{ fmt(s.r4.final_n) }} afiliados se recomienda CSV: sale en segundos;
-      Excel tarda minutos y pasadas 1.048.576 filas sigue en otra hoja.</span>{% endif %}</div>
-  <div class="dl" style="margin-top:10px">{% for clave, (nombre, _f, cuantos) in descargas.items() %}
-    <button class="btn sec" name="clave" value="{{ clave }}" type="submit" {{ '' if cuantos else 'disabled' }}><span>{{
-        nombre }}</span><span>{{ fmt(cuantos) }}</span></button>{% endfor %}
-  </div>
-</form>
-<h3>Archivos por municipio e IPS</h3>
-<p class="muted">Un archivo por régimen, municipio e IPS asignada, con el nombre «BD &lt;régimen&gt; - &lt;municipio&gt;
-  &lt;IPS&gt;». En los municipios con varios prestadores (Caucasia, El Bagre, Nechí, Quibdó, Zaragoza y Promedan) los
-  archivos salen por prestador y servicio, como en las consultas del área; un afiliado puede estar en más de un archivo.
-  Use el botón de cada archivo o descargue todo en un ZIP (una carpeta por municipio). Si la base no trae el nombre de
-  la IPS, se usa su código.</p>
-{% if municipios %}
-<form method="get" action="{{ url_for('descargar_zip') }}" class="row">
-  <label class="row">Formato <select name="formato">
-      <option value="xlsx" {{ '' if grande else 'selected' }}>Excel (.xlsx)</option>
-      <option value="csv" {{ 'selected' if grande else '' }}>CSV</option>
-    </select></label>
-  <button class="btn" type="submit">Descargar todo (ZIP)</button>
-  <span class="muted">{{ fmt(municipios|length) }} municipios · {{ fmt(n_archivos) }} archivos</span>
-</form>
-{% for m in municipios %}
-<details class="mun">
-  <summary>{{ m.nombre }} <span class="muted">· {{ fmt(m.afiliados) }} afiliado{{ '' if m.afiliados == 1 else 's' }} ·
-      {{ m.archivos|length }} archivo{{ '' if m.archivos|length == 1 else 's' }}</span></summary>
-  {% for a in m.archivos %}<div class="file"><span>{{ a.nombre }} <span class="muted">({{ fmt(a.afiliados)
-        }})</span></span>
-    <span class="row"><a class="mini" style="text-decoration:none;padding:3px 9px"
-        href="{{ url_for(a.ruta, formato='xlsx', **a.params) }}">Excel</a>
-      <a class="mini" style="text-decoration:none;padding:3px 9px"
-        href="{{ url_for(a.ruta, formato='csv', **a.params) }}">CSV</a></span>
-  </div>{% endfor %}
-</details>{% endfor %}
-{% else %}<p class="muted">Sin afiliados en la base final.</p>{% endif %}
-<details id="prestadores" class="mun" style="margin-top:14px">
-  <summary>Archivos por prestador: cambiar la tabla <span class="muted">· {{ fmt(s.prestadores|length) }} reglas</span>
-  </summary>
-  <p class="muted">Cada fila dice qué afiliados entran a un archivo: municipio, régimen (o *), IPS incluidas (códigos
-    separados por «;», o *), si entran los que no tienen IPS, si la IPS se cambia en el archivo (IPS_FORZADA) y si el
-    archivo es ADICIONAL (se entrega además de los de municipio e IPS, como Promedan). Varias filas con el mismo nombre
-    de archivo se suman. Descargue la tabla, edítela en Excel y vuelva a cargarla.</p>
-  <form method="post" action="{{ url_for('prestadores_accion') }}" enctype="multipart/form-data" class="row">
-    <a class="mini" href="{{ url_for('prestadores_csv') }}" style="text-decoration:none;padding:3px 9px">Descargar
-      (CSV)</a>
-    <input type="file" name="csv_prestadores" accept=".csv"><button class="mini" name="accion" value="importar"
-      type="submit">Cargar (CSV)</button>
-    <button class="mini" name="accion" value="restablecer" type="submit">Volver a la inicial</button>
-  </form>
-</details>
-<div class="row" style="margin-top:20px"><a class="btn sec" href="{{ url_for('paso', n=4) }}">Atrás</a></div>
+<div class="kpis">{{ kpi(a.total, 'filas recibidas del nivel nacional') }}{{ kpi(c.final_n, 'afiliados en la base final', 'ok') }}{{ kpi(pct(a.cruzan, a.base_n), 'cruzan con BDUA', 'ok') }}</div>
+<h2>Pendientes por revisar</h2>
+<div class="tarjeta pendientes">
+  {% for n_, texto, k, ancla in [(a.no_cruzan|length, 'vigentes que no aparecen en BDUA', 2, 'no-cruzan'), (b.por_corregir|length, 'afiliados con IPS por corregir', 3, 'por-corregir'),
+    (b.sin_regla_total, 'afiliados en municipios sin regla', 3, 'sin-regla'), (c.docs|length, 'documentos por revisar', 4, 'documentos')] + ([(c.cat.ninguno, 'afiliados sin contacto válido', 4, 'sin-contacto')] if c.tiene_contacto else []) %}
+  <div class="fila"><b>{{ fmt(n_) }}</b><span>{{ texto }}</span>{% if n_ %}<a class="btn sec" href="{{ url_for('paso', n=k) }}#{{ ancla }}" data-lista>Ver la lista</a>{% endif %}</div>{% endfor %}
+</div>
+{% call plegable('por-ips', 'Afiliados por IPS', 'Las %d con más afiliados'|format(top|length)) %}
+<div class="barras">{% for k, n_ in top %}<div><span>{{ k }}</span><span class="riel"><span style="width:{{ [2, 100 * n_ / tope]|max }}%"></span></span><span>{{ fmt(n_) }}</span></div>{% endfor %}</div>
+{% endcall %}
+{% call plegable('indicadores', 'Todos los números del ciclo', '12 indicadores') %}
+<dl class="numeros">{% for nombre, valor in resumen %}<div><dt>{{ nombre }}</dt><dd>{{ fmt(valor) }}</dd></div>{% endfor %}</dl>
+{% endcall %}
+{{ pie(4, 6, 'Continuar a descargas y envíos') }}
 {% endblock %}

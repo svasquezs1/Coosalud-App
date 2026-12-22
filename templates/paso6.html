@@ -1,0 +1,148 @@
+{% extends "base.html" %}{% from "_macros.html" import icono, plegable, cargar, bajar, pie %}
+{% block titulo %}Descargas y envíos{% endblock %}
+{% block bajada %}Descargue los archivos o envíelos a cada municipio.{% endblock %}
+{% block ayuda %}En Descargas están los archivos. En Correos cambia a quién se le envía. En Mensaje cambia lo que dice el correo y cómo se
+envía. En Enviados queda el registro.{% endblock %}
+{% macro estado(f) %}{% set k = f.correo %}{% if not k %}<span class="etiqueta">No está en este ciclo</span>
+{% elif k.problema %}<span class="etiqueta mal">{{ k.problema }}</span>
+{% elif k.enviado %}<span class="etiqueta bien">{{ k.enviado.ESTADO }} · {{ k.enviado.FECHA[11:16] }}</span>
+{% else %}<span class="etiqueta">Listo</span>{% endif %}{% endmacro %}
+{% block contenido %}
+<nav class="segmentos" data-pestanas aria-label="Partes de descargas y envíos"><a href="#descargas" aria-current="true">Descargas</a><a href="#envios">Correos</a><a href="#plantilla">Mensaje</a><a href="#registro">Enviados</a></nav>
+
+{# ------------------------------------------------------------------ Descargas #}
+<div class="panel columna on" id="descargas">
+  <form method="get" action="{{ url_for('descargar') }}" class="columna" data-descarga>
+    <div class="fila"><span>Formato de los archivos</span>
+      <span class="segmentos" role="radiogroup" aria-label="Formato de los archivos">
+        <label><input type="radio" name="formato" value="xlsx" {{ '' if grande else 'checked' }}><span>Excel</span></label>
+        <label><input type="radio" name="formato" value="csv" {{ 'checked' if grande else '' }}><span>CSV</span></label></span>
+      {% if grande %}<span class="nota">Con {{ fmt(s.r4.final_n) }} afiliados se recomienda CSV: sale en segundos y Excel tarda minutos.</span>{% endif %}</div>
+    <section class="zona"><h2>Archivos principales</h2>
+      {% for clave, (nombre, _f, cuantos) in descargas.items() %}
+      {% if loop.index == 4 %}<details class="simple mas"><summary class="btn gris"><span class="si-cerrado">Ver los otros {{ descargas|length - 3 }} archivos</span><span class="si-abierto">Ver menos</span></summary>{% endif %}
+      <div class="archivo"><span class="nom"><b>{{ nombre }}</b><span class="nota">{{ fmt(cuantos) }} registros</span></span>
+        <button class="btn gris" name="clave" value="{{ clave }}" type="submit" aria-label="Descargar {{ nombre }}" {{ '' if cuantos else 'disabled' }}>{{ icono('bajar') }}Descargar</button></div>
+      {% if loop.last and loop.index >= 4 %}</details>{% endif %}{% endfor %}
+    </section>
+    <section class="zona"><div class="fila separa"><div><h2>Archivos por municipio e IPS</h2><p class="nota">{{ fmt(municipios|length) }} municipios · {{ fmt(n_archivos) }} archivos</p></div>
+        {% if municipios %}<button class="btn gris" type="submit" formaction="{{ url_for('descargar_zip') }}">{{ icono('bajar') }}Descargar todo (ZIP)</button>{% endif %}</div>
+      {% if municipios %}
+      <label class="campo con-js">Buscar municipio<input type="search" data-filtra=".municipio" placeholder="Por ejemplo, Amalfi" autocomplete="off"></label>
+      {% for m in municipios %}
+      <details class="tarjeta municipio" data-nombre="{{ m.nombre }}" id="mun-{{ loop.index }}">
+        <summary>{{ icono('flecha') }}<span class="tit">{{ m.nombre }}</span><span class="nota">{{ m.archivos|length }} archivo{{ '' if m.archivos|length == 1 else 's' }} · {{ fmt(m.afiliados) }} afiliado{{ '' if m.afiliados == 1 else 's' }}</span></summary>
+        <div class="dentro">{% for a in m.archivos %}<div class="fila separa"><span class="nom">{{ a.nombre }} <span class="nota">({{ fmt(a.afiliados) }})</span></span>
+            <a class="btn gris" data-descarga data-formato href="{{ url_for(a.ruta, formato='csv' if grande else 'xlsx', **a.params) }}">{{ icono('bajar') }}Descargar</a></div>{% endfor %}
+          <div><a class="btn sec" href="{{ url_for('correo_revisar', municipio=m.nombre) }}">{{ icono('correo') }}Enviar por correo a {{ m.nombre }}</a></div></div>
+      </details>{% endfor %}
+      <p class="nota" data-sin-resultados hidden>Ningún municipio coincide con la búsqueda.</p>
+      <details class="simple"><summary>{{ icono('flecha') }}¿Cómo se arman estos archivos?</summary><p class="nota">Sale un archivo por régimen, municipio e IPS asignada. En los municipios
+        con varios prestadores (Caucasia, El Bagre, Nechí, Quibdó, Zaragoza y Promedan) salen por prestador y servicio, y un afiliado puede estar en más de uno. El ZIP trae
+        una carpeta por municipio.</p></details>
+      {% else %}<p class="nota">Sin afiliados en la base final.</p>{% endif %}
+    </section>
+  </form>
+  {% call plegable('prestadores', 'Archivos por prestador', fmt(s.prestadores|length) ~ ' reglas · solo si cambia un prestador') %}
+  <p class="nota">Descargue la tabla, cámbiela en Excel y vuelva a cargarla.</p>
+  <form method="post" action="{{ url_for('prestadores_accion') }}" enctype="multipart/form-data" class="zona fila">
+    {{ bajar(url_for('prestadores_csv'), 'Descargar la tabla') }}{{ cargar('csv_prestadores', 'importar', 'Cargar una tabla') }}
+    <button class="btn sec" name="accion" value="restablecer" type="submit">Volver a la inicial</button>
+  </form>
+  <details class="simple"><summary>{{ icono('flecha') }}¿Qué significa cada columna?</summary><p class="nota">Cada fila dice qué afiliados entran a un archivo: municipio, régimen (o *), IPS incluidas
+    (códigos separados por «;», o *), si entran los que no tienen IPS, si la IPS se cambia en el archivo (IPS_FORZADA) y si el archivo es ADICIONAL (se entrega además de los de
+    municipio e IPS, como Promedan). Varias filas con el mismo nombre de archivo se suman.</p></details>
+  {% endcall %}
+</div>
+
+{# ------------------------------------------------------------------ Correos #}
+{% set sin = filas|selectattr('correo')|selectattr('correo.problema')|list|length %}{% set con = filas|selectattr('correo')|rejectattr('correo.problema')|list|length %}
+<div class="panel" id="envios">
+<form method="post" action="{{ url_for('correo_contactos') }}" enctype="multipart/form-data" id="libreta" class="columna" data-guarda-solo>
+  <button type="submit" name="accion" value="guardar" class="sr" tabindex="-1" aria-hidden="true"></button>
+  <div class="fila separa">
+    <span class="segmentos con-js" role="group" aria-label="Mostrar"><button type="button" data-ver="todos" aria-pressed="true">Todos ({{ filas|length }})</button><button type="button" data-ver="falta" aria-pressed="false">Por completar (<span data-cuenta="falta">{{ sin }}</span>)</button><button type="button" data-ver="listo" aria-pressed="false">Listos (<span data-cuenta="listo">{{ con }}</span>)</button></span>
+    <button class="btn" name="accion" value="revisar" type="submit" data-arriba>{{ icono('correo') }}Revisar y enviar (<span data-cuenta="listo">{{ con }}</span>)</button>
+  </div>
+  {% for f in filas %}{% set c = f.c %}{% set k = f.correo %}{% set nombre = c.nombre or (c.dep ~ '-' ~ c.mun if c.mun else '') %}
+  <div class="tarjeta contacto" data-estado="{{ 'fuera' if not k else 'falta' if k.problema else 'listo' }}" {{ 'data-enviado' if k and k.enviado }}>
+    <div class="fila">
+      <span class="quien">{% if nombre %}<b>{{ nombre }}</b><span class="nota">{% if k %}{{ k.archivos|length }} archivo{{ '' if k.archivos|length == 1 else 's' }} · {{ k.regimenes|join(' y ')|lower }}{% else %}{{ c.dep }}{{ '-' if c.mun }}{{ c.mun }}{% endif %}</span>
+        <input type="hidden" name="c_dep" value="{{ c.dep }}"><input type="hidden" name="c_mun" value="{{ c.mun }}"><input type="hidden" name="c_nombre" value="{{ c.nombre }}">
+        {% else %}<input type="text" name="c_nombre" value="" placeholder="Municipio" aria-label="Municipio">
+        <span class="fila"><input type="text" name="c_dep" value="" size="3" placeholder="Depto." aria-label="Código del departamento"><input type="text" name="c_mun" value="" size="4" placeholder="Mun." aria-label="Código del municipio"></span>{% endif %}</span>
+      <input class="para" type="text" name="c_para" value="{{ c.para }}" placeholder="Escriba el correo del municipio" aria-label="Correo de {{ nombre or 'este municipio' }}">
+      {{ estado(f) }}
+      <button class="btn sec con-js" type="button" data-abre="mas-{{ loop.index }}" aria-expanded="false">Más{{ icono('flecha') }}</button>
+    </div>
+    <div class="extra plegado" id="mas-{{ loop.index }}">
+      <label class="campo">Con copia a (CC)<input type="text" name="c_cc" value="{{ c.cc }}"></label>
+      <label class="campo">Régimen<select name="c_reg">{% for o in ['*','SUBSIDIADO','CONTRIBUTIVO'] %}<option value="{{ o }}" {{ 'selected' if o==c.reg }}>{{ 'Los dos' if o == '*' else o|capitalize }}</option>{% endfor %}</select></label>
+      <label class="campo todo">Asunto solo para {{ nombre or 'este municipio' }}<input type="text" name="c_asunto" value="{{ c.asunto }}" placeholder="Usa el asunto general"></label>
+      <label class="campo todo">Mensaje solo para {{ nombre or 'este municipio' }}<textarea name="c_mensaje" rows="3" placeholder="Usa el mensaje general">{{ c.mensaje }}</textarea></label>
+      {% if k %}<p class="nota todo">Lleva: {% for a in k.archivos %}{{ a.nombre }} ({{ fmt(a.afiliados) }}){{ ', ' if not loop.last }}{% endfor %}</p>{% endif %}
+      <div class="fila todo">{% if k %}<a class="btn sec" href="{{ url_for('correo_revisar', id=k.id) }}">{{ icono('correo') }}Ver y enviar solo este</a>{% endif %}
+        {% if not f.nuevo %}<button class="btn sec" name="accion" value="quitar:{{ loop.index0 }}" type="submit">Quitar de la libreta</button>{% endif %}</div>
+    </div>
+  </div>{% endfor %}
+  <div class="fila separa"><p class="nota"><span class="con-js" data-guardado>Los cambios se guardan solos en este equipo.</span> Para poner varios correos, sepárelos con punto y coma.</p>
+    <span class="fila"><button class="btn sin-js" name="accion" value="guardar" type="submit">Guardar correos</button><button class="btn sec" name="accion" value="agregar" type="submit">Agregar otro contacto</button></span></div>
+  {% call plegable('libreta-archivo', 'Libreta de correos', 'Descargar o cargar todos los correos a la vez') %}
+  <div class="zona fila">{{ bajar(url_for('contactos_csv'), 'Descargar la libreta') }}{{ cargar('csv_contactos', 'importar', 'Cargar una libreta', '.csv,.xlsx') }}</div>
+  <p class="nota">Si un municipio tiene un contacto para subsidiado y otro para contributivo, elija el régimen en «Más» y agregue otro contacto para el otro: sale un correo
+    para cada uno. La libreta se guarda en {{ carpeta }}.</p>
+  {% endcall %}
+</form>
+</div>
+
+{# ------------------------------------------------------------------ Mensaje #}
+<div class="panel" id="plantilla">
+<form method="post" action="{{ url_for('correo_ajustes') }}" id="forma" class="columna" data-guarda-solo>
+  <div class="dos arriba">
+    <section class="tarjeta suelta"><h2>Escriba el mensaje</h2>
+      <label class="campo">Asunto<input type="text" name="asunto" value="{{ aj.asunto }}" data-muestra="asunto"></label>
+      <label class="campo">Mensaje<textarea name="mensaje" rows="12" data-muestra="mensaje">{{ aj.mensaje }}</textarea></label>
+      <div class="con-js"><p class="nota">Agregar un dato que se llena solo:</p><div class="fila junta">{% for k, txt in campos.items() %}<button class="btn sec" type="button" data-campo="{{ '{' ~ k ~ '}' }}" title="{{ txt }}">{{ nombres_campos[k] }}</button>{% endfor %}</div></div>
+      <div class="fila"><button class="btn sin-js" name="accion" value="guardar" type="submit">Guardar</button><button class="btn sec" name="accion" value="restablecer" type="submit">Volver al mensaje inicial</button><span class="nota con-js" data-guardado>Los cambios se guardan solos.</span></div>
+    </section>
+    {% if muestra %}<section class="tarjeta suelta con-js" id="muestra" data-campos="{{ muestra.campos|tojson|forceescape }}"><h2>Así lo recibe {{ muestra.municipio }}</h2>
+      <p><span class="nota">Asunto:</span> <b data-sale="asunto">{{ muestra.asunto }}</b></p><div class="cuerpo-correo" data-sale="mensaje">{{ muestra.cuerpo }}</div></section>{% endif %}
+  </div>
+  {% call plegable('como-se-envia', 'Cómo se envía', formas[aj.forma].split(':')[0]) %}
+  <div>{% for k, txt in formas.items() %}<label class="marca-si"><input type="radio" name="forma" value="{{ k }}" {{ 'checked' if aj.forma == k }} {{ 'disabled' if k.startswith('outlook') and not outlook }}><span>{{ txt }}{% if k.startswith('outlook') and not outlook %}
+      <span class="nota">(no se encontró Outlook de escritorio en este equipo)</span>{% endif %}</span></label>{% endfor %}</div>
+  <details class="simple"><summary>{{ icono('flecha') }}¿Qué necesita el Outlook de escritorio?</summary><p class="nota">En Windows funciona con el Outlook clásico; en Mac, con el Outlook heredado (en Outlook,
+    desactive «Nuevo Outlook»). La primera vez, el Mac pide permiso para que esta aplicación use Outlook: pulse «Aceptar». Outlook debe estar abierto y con su cuenta iniciada.</p></details>
+  <div class="columna {{ 'plegado' if aj.forma != 'smtp' }}" id="cuenta-smtp">
+    <div class="dos">
+      <label class="campo">Su correo<input type="text" name="usuario" value="{{ aj.usuario }}" autocomplete="username"></label>
+      <label class="campo">Clave (no se guarda en el equipo)<input type="password" name="clave" value="" autocomplete="current-password" placeholder="{{ 'guardada en esta sesión' if con_clave else '' }}"></label>
+      <label class="campo">Servidor<input type="text" name="host" value="{{ aj.host }}"></label>
+      <label class="campo">Puerto<input type="text" name="puerto" value="{{ aj.puerto }}"></label>
+      <label class="campo">Enviar como (opcional, si tiene permiso sobre otro buzón)<input type="text" name="remitente" value="{{ aj.remitente }}"></label>
+    </div>
+    {% if con_clave %}<label class="marca-si"><input type="checkbox" name="olvidar_clave" value="1"> Olvidar la clave</label>{% endif %}
+    <p class="nota">Para Outlook / Office 365 use smtp.office365.com y el puerto 587. Desde finales de diciembre de 2026 Microsoft apaga por defecto el «SMTP autenticado»: si el servidor
+      rechaza la clave, pida a TI que lo active para su buzón, o use Outlook de escritorio o los borradores .eml, que no necesitan clave.</p>
+  </div>
+  <div class="fila"><label class="campo">Adjuntar como<select name="formato"><option value="xlsx" {{ 'selected' if aj.formato != 'csv' }}>Excel (.xlsx)</option><option value="csv" {{ 'selected' if aj.formato == 'csv' }}>CSV</option></select></label>
+    <label class="marca-si"><input type="checkbox" name="zip" value="1" {{ 'checked' if aj.zip }}> <span>Comprimir los archivos de cada correo en un ZIP</span></label></div>
+  <div><button class="btn sec" name="accion" value="probar" type="submit">Probar la conexión</button></div>
+  {% endcall %}
+</form>
+</div>
+
+{# ------------------------------------------------------------------ Enviados #}
+<div class="panel columna" id="registro">
+  <div class="zona fila separa"><span>{% if registro %}Últimos {{ registro|length }} envíos hechos desde este equipo{% else %}Todavía no se ha enviado ningún correo desde este equipo.{% endif %}</span>
+    {% if registro %}{{ bajar(url_for('registro_csv'), 'Descargar el registro') }}{% endif %}</div>
+  {% if registro %}<div class="tw">
+    <table>
+      <thead><tr><th>Fecha</th><th>Municipio</th><th>Para</th><th>Estado</th><th>Detalle</th><th>Régimen</th><th>Archivos</th><th>Forma</th></tr></thead>
+      <tbody>{% for r in registro %}<tr><td>{{ r.FECHA }}</td><td>{{ r.MUNICIPIO }}</td><td>{{ r.PARA }}</td><td>{{ r.ESTADO }}</td><td>{{ r.DETALLE }}</td><td>{{ r.REGIMEN }}</td><td>{{ r.ARCHIVOS }}</td><td>{{ r.FORMA }}</td></tr>{% endfor %}</tbody>
+    </table>
+  </div>
+  <p class="nota">El registro no contiene datos de afiliados.</p>{% endif %}
+</div>
+{{ pie(5) }}
+{% endblock %}

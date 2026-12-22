@@ -217,7 +217,7 @@ def test_error_de_conexion_y_cambiar_conexion(m, monkeypatch):
 def test_sin_pyodbc_la_pantalla_avisa_y_no_rompe(m, monkeypatch):
     monkeypatch.setattr(S, "disponible", lambda: False)
     h = m.app.test_client().get("/paso/1").get_data(as_text=True)
-    assert "No se pudo cargar el componente pyodbc" in h and "Subir archivos" in h
+    assert "No se pudo cargar el componente pyodbc" in h and "Elegir archivos" in h
 
 
 def test_sql_exige_dos_tablas_distintas_y_una_sola_bdua(cli):
