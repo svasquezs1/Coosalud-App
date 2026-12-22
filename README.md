@@ -320,11 +320,19 @@ Después: invitar a los compañeros (*Settings → Collaborators*) y a las profe
 | `ModuleNotFoundError: No module named 'pandas'` | Se ejecutó con el Python del sistema | Activar `.venv` e instalar `requirements.txt` (sección 1) |
 | `KeyError: 'ESTADO_BDUA'` | Versión anterior al arreglo (la base nacional trae esa columna) | Usar esta versión: ya está corregido y tiene prueba |
 | "Faltan columnas: X" | La columna cambió de nombre | Revisar los encabezados; ver sección 3 |
-| "No se pudo leer el archivo" | Archivo dañado, con contraseña o formato no admitido | Guardar de nuevo como `.xlsx` o `.csv` |
+| "No se pudo leer el archivo «x»" | El aviso dice la causa (vacío, dañado, con contraseña, fila con columnas de más) | Seguir la indicación del aviso; lo que ya estaba cargado no se pierde |
+| Pantalla de error con un código (`DISCO-3FA2B1`) | Un error que ninguna pantalla resolvió | Leer «Cómo se soluciona» y volver con el botón. Si se repite, enviar a TI el detalle o `registro_errores.csv` (ver «Cómo se manejan los errores») |
 | No abre desde otro equipo | `CRUCE_HOST=127.0.0.1` o firewall | `CRUCE_HOST=0.0.0.0` + `CRUCE_CLAVE` + abrir el puerto interno |
 | La sesión se cerró sola (navegador) | 72 horas sin uso | Volver a cargar los archivos |
 | «El equipo se quedó sin memoria» | Archivo muy grande para la RAM en modo navegador | Usar la aplicación de escritorio (se apoya en disco) o cerrar otros programas |
 | Lento con Excel grande | Leer/escribir Excel es lento | Usar CSV |
+
+### Cómo se manejan los errores
+- **Pantalla (`templates/error.html` y `error_general` en `app.py`):** todo error sin resolver muestra qué pasó, cómo se soluciona, qué sigue cargado y botones para volver. Nunca una página en blanco.
+- **El progreso cambia solo si todo salió bien:** primero se lee el archivo o se calcula el paso y después se reemplaza lo anterior (`motor.todo_o_nada` borra lo que quedó a medias). Las descargas se escriben con otro nombre y solo al final toman el elegido (`exportar.escribir_completo`).
+- **Correos:** si uno falla, los demás siguen; al final quedan en pantalla solo los que faltan, con la razón. Un correo cuya conexión se cortó no se repite solo, porque pudo haber salido.
+- **Registro para TI (`cruce/errores.py`):** `registro_errores.csv`, en la carpeta de configuración, con fecha, código, versión, sistema, paso, tipo de error y lugar del código. Se descarga en *Opciones → Registro de errores para TI*. **No guarda el texto original del error**, porque puede traer la fila de un afiliado.
+- **Para agregar un error conocido:** añadir el caso en `errores.explicar` y su prueba en `tests/test_errores.py`. Para un mensaje propio, lanzar `ErrorUsuario("...")`, sin datos de afiliados.
 
 ## Aplicación de escritorio y archivos grandes
 **Para qué:** una persona, en su propio PC (Windows para el cliente; Mac y Linux también), cruza **6 a 10 millones de afiliados**. Ni pandas ni Excel sirven a esa escala: pandas necesita más de 20 GB de RAM y Excel admite como máximo 1.048.576 filas por hoja.
@@ -371,7 +379,7 @@ La RAM del proceso llegó como máximo a **3 GB**. La carpeta de trabajo llegó 
 | `CRUCE_CARPETA_TRABAJO` | Carpeta de apoyo en disco (escritorio: la carpeta privada indicada arriba; navegador: ninguna) |
 | `CRUCE_SOLO_MEMORIA` | `1` = la aplicación de escritorio no usa disco |
 | `CRUCE_HILOS` | Núcleos que usa DuckDB (menos = menos memoria a la vez) |
-| `CRUCE_MAX_SUBIDA_GB` | Tamaño máximo de un archivo subido en modo navegador (por defecto 4) |
+| `CRUCE_MAX_SUBIDA_GB` | Tamaño máximo de un archivo subido en modo navegador (por defecto 4; el servidor incluido no recibe más de 1 GB por envío) |
 
 **Armar el ejecutable** (carpeta `dist/CruceCoosalud/` con `CruceCoosalud.exe`):
 - Automático: en GitHub, pestaña *Actions* → **Escritorio** → *Run workflow*. Arma Windows, Mac y Linux, corre las pruebas, prueba el ejecutable sin ventana (`--comprobar`) y deja cada versión para descargar en *Artifacts*.

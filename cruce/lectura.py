@@ -4,6 +4,8 @@ import io
 import re
 import pandas as pd
 
+from .errores import ErrorUsuario, del_equipo, explicar_lectura
+
 _FECHA_HORA = r"^(\d{4})-(\d{2})-(\d{2}) 00:00:00$"
 
 
@@ -64,15 +66,24 @@ def decodificar(contenido: bytes) -> str:
 def leer_tabla(nombre: str, contenido: bytes, alias: list[dict] | None = None) -> tuple[pd.DataFrame, list[str]]:
     """Devuelve (tabla con columnas en MAYÚSCULAS y todo como texto, encabezados originales del archivo).
     Los encabezados originales quedan alineados con las columnas de la tabla."""
+    try:
+        return preparar_tabla(_leer_pandas(nombre, contenido), alias)
+    except ErrorUsuario:
+        raise
+    except Exception as e:
+        if del_equipo(e):
+            raise
+        raise explicar_lectura(e, nombre, contenido[:4096]) from e
+
+
+def _leer_pandas(nombre: str, contenido: bytes) -> pd.DataFrame:
     bruto = io.BytesIO(contenido)
     if re.search(r"\.(csv|txt)$", nombre, re.I):
         texto = decodificar(contenido)
         primera = texto.split("\n", 1)[0]
         sep = ";" if primera.count(";") > primera.count(",") else ","
-        df = pd.read_csv(io.StringIO(texto), dtype=str, keep_default_na=False, sep=sep)
-    else:
-        df = pd.read_excel(bruto, dtype=str, keep_default_na=False, na_filter=False, engine=_motor_excel())
-    return preparar_tabla(df, alias)
+        return pd.read_csv(io.StringIO(texto), dtype=str, keep_default_na=False, sep=sep)
+    return pd.read_excel(bruto, dtype=str, keep_default_na=False, na_filter=False, engine=_motor_excel())
 
 
 def preparar_tabla(df: pd.DataFrame, alias: list[dict] | None = None) -> tuple[pd.DataFrame, list[str]]:
@@ -212,6 +223,24 @@ def _separador(primera_linea: str) -> str:
 
 
 def cargar_archivo(con, nombre: str, contenido: bytes | None = None, ruta: str | None = None, alias: list[dict] | None = None):
+    """Archivo de afiliados -> Tabla de DuckDB (ver _cargar_archivo). Si no se puede leer, no deja nada a medias y lanza
+    ErrorArchivo con la explicación, sin mostrar datos del archivo."""
+    from .motor import todo_o_nada
+    try:
+        with todo_o_nada(con):
+            return _cargar_archivo(con, nombre, contenido, ruta, alias)
+    except Exception as e:
+        if del_equipo(e):
+            raise
+        if ruta:
+            with open(ruta, "rb") as f:
+                cabeza = f.read(4096)
+        else:
+            cabeza = (contenido or b"")[:4096]
+        raise explicar_lectura(e, nombre, cabeza) from e
+
+
+def _cargar_archivo(con, nombre: str, contenido: bytes | None, ruta: str | None, alias: list[dict] | None):
     """Archivo de afiliados -> Tabla de DuckDB. CSV/TXT: lo lee DuckDB directamente (de la ruta del equipo o de los bytes
     subidos), en UTF-8 o Windows-1252. Excel: calamine -> DuckDB (Excel admite como máximo 1.048.576 filas por hoja)."""
     import io as _io

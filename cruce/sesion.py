@@ -93,6 +93,12 @@ class Sesion:
         if n <= 3: self._liberar(self.r3); self.r3 = None
         if n <= 2: self._liberar(self.r2); self.r2 = None
 
+    def cambiar(self, cual: str, nuevo) -> None:
+        """Pone el resultado nuevo de un paso (r2, r3 o r4) y libera la memoria del anterior."""
+        anterior = getattr(self, cual)
+        setattr(self, cual, nuevo)
+        self._liberar(anterior)
+
     def cerrar(self) -> None:
         if self._con is not None:
             try:

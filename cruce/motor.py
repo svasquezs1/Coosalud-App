@@ -12,6 +12,7 @@ import itertools
 import os
 import shutil
 import threading
+from contextlib import contextmanager
 from typing import Iterable
 
 import pandas as pd
@@ -111,6 +112,28 @@ def compactar(con) -> None:
         ej(con, "CHECKPOINT datos")
     except Exception:
         pass
+
+
+def _objetos(con) -> set[tuple[str, str]]:
+    return {(tipo, nombre) for tipo, nombre in con.execute(
+        "SELECT 'TABLE', table_name FROM duckdb_tables() WHERE NOT internal UNION ALL "
+        "SELECT 'VIEW', view_name FROM duckdb_views() WHERE NOT internal").fetchall()}
+
+
+@contextmanager
+def todo_o_nada(con):
+    """Si la operación falla, borra las tablas que alcanzó a crear: los resultados anteriores quedan como estaban y
+    no se pierde memoria ni disco con restos de un intento fallido."""
+    antes = _objetos(con)
+    try:
+        yield
+    except BaseException:
+        try:
+            for tipo, nombre in sorted(_objetos(con) - antes, reverse=True):       # primero las vistas
+                ej(con, f"DROP {tipo} IF EXISTS {q(nombre)}")
+        except Exception:
+            pass                  # se conserva el error original, que es el que hay que explicar
+        raise
 
 
 _por_hilo = threading.local()

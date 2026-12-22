@@ -10,7 +10,7 @@
   <script src="{{ url_for('static', filename='app.js') }}"></script>
 </head>
 
-<body data-paso="{{ n }}">
+<body data-paso="{{ n }}" data-limite-subida="{{ limite_subida }}">
   <header class="top">
     <div class="ancho fila separa">
       <div class="marca"><b>Cruce de afiliados</b>{% if usuario %}<span title="Usuario con el que está usando la aplicación">Usuario: {{ usuario }}</span>{% endif %}</div>
@@ -29,6 +29,7 @@
           <p class="nota">Prototipo académico de la Universidad EAFIT para el curso Sistemas de Información. Los límites y reglas
             iniciales deben validarse con el área antes de uso real.</p>
         </div>
+        <a class="btn sec" href="{{ url_for('errores_csv') }}" data-descarga>{{ icono('bajar') }}Registro de errores para TI</a>
         <details class="confirmar"><summary class="btn sec peligro">Limpiar todos los datos</summary>
           <form method="post" action="{{ url_for('limpiar') }}" class="fila"><b>¿Borrar todo y empezar de nuevo?</b><button class="btn rojo" type="submit">Sí, borrar</button></form>
         </details>
@@ -48,7 +49,7 @@
       </div>
       <div id="ayuda" class="ayuda plegado"><p>{% block ayuda %}{% endblock %}</p></div>
       {% block contenido %}{% endblock %}
-      {% if mensaje %}<div class="aviso {{ mensaje[0] }}" role="status"><span>{{ mensaje[1] }}</span><button class="btn sec con-js" type="button" data-cerrar>Entendido</button></div>{% endif %}
+      {% if mensaje %}<div class="aviso {{ mensaje[0] }}" role="status"><span>{{ mensaje[1] }}</span>{% if mensaje[2] %}<button class="btn sec con-js" type="button" data-copiar="{{ mensaje[2] }}">Copiar detalle para TI</button>{% endif %}<button class="btn sec con-js" type="button" data-cerrar>Entendido</button></div>{% endif %}
     </main>
   </div>
 </body>

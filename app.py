@@ -12,16 +12,19 @@ from urllib.parse import quote
 
 import pandas as pd
 from flask import (Flask, Request, Response, abort, g, jsonify, redirect, render_template, request, url_for)
+from werkzeug.exceptions import HTTPException
 
 from cruce import config as C
+from cruce import errores as X
 from cruce import correo as E
 from cruce import proceso as P
-from cruce.exportar import a_archivo, a_bytes, escribir_csv, escribir_xlsx
+from cruce.errores import ErrorUsuario
+from cruce.exportar import a_archivo, a_bytes, escribir_completo, escribir_csv, escribir_xlsx
 from cruce import municipios as M
 from cruce import sqlserver as S
 from cruce.acceso import Acceso, usuario_del_equipo, usuario_remoto
 from cruce.lectura import cargar_archivo, clave_columna, columnas_faltantes, leer_tabla, nombres_efectivos, renombrar
-from cruce.motor import Tabla, t as _txt
+from cruce.motor import Tabla, t as _txt, todo_o_nada
 from cruce import sesion as sesion_mod
 from cruce.sesion import Almacen, Sesion
 
@@ -46,7 +49,8 @@ USUARIO_LOCAL = usuario_del_equipo() if os.environ.get("CRUCE_HOST", "127.0.0.1"
 
 # Aplicación de escritorio (escritorio.py): diálogos nativos para abrir y guardar archivos, y la llave que solo conoce
 # la ventana de la aplicación. En el navegador quedan en None.
-ESCRITORIO = {"abrir": None, "guardar": None, "llave": None}
+ESCRITORIO = {"abrir": None, "guardar": None, "llave": None, "trabajo": None}      # trabajo: avisa a la ventana si hay datos cargados
+LIMITE_SUBIDA = min(app.config["MAX_CONTENT_LENGTH"], 1024 ** 3)     # el servidor (servidor.py) no recibe más de 1 GB por envío
 FILAS_EXCEL_RAPIDO = 200_000      # por encima, se sugiere CSV (Excel escribe unas 6.000 filas por segundo)
 
 PASOS = [(1, "Cargar archivos"), (2, "Cruce con BDUA"), (3, "IPS por municipio"), (4, "Documentos y contactos"), (5, "Resumen"), (6, "Descargas y envíos")]
@@ -84,7 +88,11 @@ def antes():
         if not a or a.username != USUARIO or not secrets.compare_digest(a.password or "", CLAVE):
             return Response("Acceso restringido", 401, {"WWW-Authenticate": 'Basic realm="Cruce de afiliados"'})
         usuario = USUARIO
-    g.sid, g.s = almacen.obtener(request.cookies.get("sid"))
+    anterior = request.cookies.get("sid")
+    g.sid, g.s = almacen.obtener(anterior)
+    if anterior and g.sid != anterior:        # la cookie es de una sesión que ya no existe: se explica por qué está vacío
+        g.s._mensaje = ("err", "Su sesión anterior ya no está: pasó mucho tiempo sin uso o la aplicación se reinició. Los datos se borran por "
+                               "seguridad. Cargue los archivos otra vez.", None)
     if ACCESO.windows and g.s.usuario and g.s.usuario != usuario:     # una sesión nunca la comparten dos personas
         almacen.borrar(g.sid)
         g.sid, g.s = almacen.obtener(None)
@@ -105,6 +113,8 @@ def despues(resp):
     if hasattr(g, "sid"):
         # En el navegador la cookie dura lo mismo que los datos (72 h sin uso); en escritorio, lo que dure la ventana.
         duracion = sesion_mod.INACTIVIDAD_SEGUNDOS or None
+        if ESCRITORIO["trabajo"]:
+            ESCRITORIO["trabajo"](g.s.nac is not None or bool(g.s.bdua))      # con datos cargados, cerrar la ventana pide confirmación
         resp.set_cookie("sid", g.sid, max_age=duracion, httponly=True, samesite="Strict", secure=request.is_secure)
     resp.headers["Cache-Control"] = "no-store"
     resp.headers["Content-Security-Policy"] = ("default-src 'none'; style-src 'self'; style-src-attr 'unsafe-inline'; script-src 'self'; connect-src 'self'; "
@@ -153,7 +163,7 @@ def _modo() -> str:
 def contexto():
     s = getattr(g, "s", None)
     return {"s": s, "mensaje": _pop_mensaje(), "usuario": getattr(g, "usuario", None), "escritorio": bool(ESCRITORIO["abrir"]),
-            "modo": _modo(), "grande": bool(s is not None and s.r4 is not None and s.r4.final_n > FILAS_EXCEL_RAPIDO)}
+            "modo": _modo(), "limite_subida": LIMITE_SUBIDA, "grande": bool(s is not None and s.r4 is not None and s.r4.final_n > FILAS_EXCEL_RAPIDO)}
 
 def _pop_mensaje():
     if not hasattr(g, "s"):
@@ -162,8 +172,41 @@ def _pop_mensaje():
     g.s._mensaje = None
     return m
 
-def avisar(tipo: str, texto: str) -> None:
-    g.s._mensaje = (tipo, texto)
+def avisar(tipo: str, texto: str, detalle: str | None = None) -> None:
+    """``detalle``: lo que se copia para TI (ver avisar_error)."""
+    g.s._mensaje = (tipo, texto, detalle)
+
+
+def _paso_actual() -> int:
+    """El paso al que pertenece la dirección pedida (las descargas y los correos son del 6)."""
+    m = re.match(r"/paso/([1-6])(/|$)", request.path)
+    tope = g.s.paso_max if hasattr(g, "s") else 1
+    if m:
+        return min(int(m.group(1)), tope)
+    return min({"/alias_columnas.csv": 1, "/reglas_ips.csv": 3}.get(request.path, 6), tope)
+
+
+def _anotar_error(e: BaseException, clase: str) -> dict:
+    """Deja el error en el registro de TI y devuelve su ficha (con el código que ve la persona)."""
+    ficha = X.ficha(e, clase, paso=_paso_actual(), accion=f"{request.method} {request.endpoint or '(dirección desconocida)'}")
+    X.anotar(_carpeta_correo(), ficha)
+    return ficha
+
+
+def avisar_error(e: BaseException, que: str) -> None:
+    """Aviso de un error en la misma pantalla: qué no se pudo hacer, por qué, cómo se soluciona y el código para TI."""
+    x = X.explicar(e)
+    if x.clase == "AVISO":              # algo que la persona corrige sola (p. ej. no eligió archivo): no es un error para TI
+        avisar("err", f"{que}: {x.texto}")
+        return
+    ficha = _anotar_error(e, x.clase)
+    avisar("err", f"{que}: {x.texto} (Código {ficha['CODIGO']})", X.texto_ti(ficha))
+
+
+def _indice(accion: str) -> int:
+    """El número de «quitar:3» o «crear:3»; -1 si no es un número."""
+    n = accion.partition(":")[2]
+    return int(n) if n.isdigit() else -1
 
 
 def _volver(defecto: str) -> str:
@@ -177,11 +220,17 @@ def _volver(defecto: str) -> str:
     return defecto
 
 
+def _avisar_paso_cerrado(n: int) -> None:
+    if not getattr(g.s, "_mensaje", None):         # no se tapa un aviso más importante
+        avisar("err", f"Para entrar a «{PASOS[n - 1][1]}» primero termine el paso {g.s.paso_max}, «{PASOS[g.s.paso_max - 1][1]}».")
+
+
 def requiere_paso(n: int):
     def deco(f):
         @wraps(f)
         def interno(*a, **k):
             if g.s.paso_max < n:
+                _avisar_paso_cerrado(n)
                 return redirect(url_for("paso", n=g.s.paso_max))
             return f(*a, **k)
         return interno
@@ -199,6 +248,7 @@ def paso(n: int):
         abort(404)
     s: Sesion = g.s
     if n > s.paso_max:
+        _avisar_paso_cerrado(n)
         return redirect(url_for("paso", n=s.paso_max))
     ctx = dict(n=n)
     if n == 1:
@@ -262,34 +312,50 @@ def _listo(s: Sesion) -> bool:
 
 # ------------------------------------------------------------------ paso 1
 def _poner_nacional(s: Sesion, nombre: str, contenido: bytes | None = None, ruta: str | None = None) -> None:
-    s.invalidar_desde(2)
+    """Primero se lee el archivo nuevo; solo si salió bien reemplaza al anterior y borra los resultados que dependían de él."""
     tabla, orig = cargar_archivo(s.con, nombre, contenido, ruta, s.alias)
+    s.invalidar_desde(2)
     s.liberar_tabla(s.nac)
     s.nac, s.nac_orig, s.nac_nombre, s.estados = tabla, orig, nombre, None
     s.nac_headers = nombres_efectivos(s.nac_orig, s.alias)
 
 
 def _poner_bdua(s: Sesion, nombre_archivo: str, contenido: bytes | None = None, ruta: str | None = None) -> None:
-    s.invalidar_desde(2)
     nombre = os.path.splitext(nombre_archivo)[0]
     tabla, orig = cargar_archivo(s.con, nombre_archivo, contenido, ruta, s.alias)
+    s.invalidar_desde(2)
     s.liberar_tabla(s.bdua.get(nombre))
     s.bdua[nombre], s.bdua_orig[nombre] = tabla, orig
     s.bdua_headers[nombre] = nombres_efectivos(orig, s.alias)
 
 
+def _cargar_varios(s: Sesion, archivos: list[tuple]) -> int:
+    """Carga cada archivo por su lado: si uno falla, los demás entran y el aviso dice cuál falló y por qué.
+    ``archivos`` = [(función que lo pone, nombre, dict con contenido o ruta)]. Devuelve cuántos se cargaron."""
+    bien, malos, detalles = 0, [], []
+    for poner, nombre, origen in archivos:
+        try:
+            poner(s, nombre, **{k: (v() if callable(v) else v) for k, v in origen.items()})
+            bien += 1
+        except Exception as e:
+            x = X.explicar(e)
+            ficha = _anotar_error(e, x.clase)
+            malos.append(f"No se pudo leer el archivo «{nombre}»: {x.texto} (Código {ficha['CODIGO']})")
+            detalles.append(X.texto_ti(ficha))
+    if malos:
+        cierre = (f"Los otros {bien} sí se cargaron." if bien > 1 else "El otro sí se cargó." if bien else
+                  "Lo que ya tenía cargado sigue igual." if s.nac is not None or s.bdua else "")
+        avisar("err", " ".join(malos + [cierre]).strip(), "\n\n".join(detalles))
+    return bien
+
+
 @app.post("/paso/1/subir")
 def subir():
     s: Sesion = g.s
-    try:
-        f = request.files.get("nacional")
-        if f and f.filename:
-            _poner_nacional(s, f.filename, f.read())
-        for f in request.files.getlist("bdua"):
-            if f and f.filename:
-                _poner_bdua(s, f.filename, f.read())
-    except Exception as e:  # archivo dañado, formato no válido, etc.
-        avisar("err", f"No se pudo leer el archivo: {e}")
+    f = request.files.get("nacional")
+    archivos = [(_poner_nacional, f.filename, {"contenido": f.read})] if f and f.filename else []
+    archivos += [(_poner_bdua, b.filename, {"contenido": b.read}) for b in request.files.getlist("bdua") if b and b.filename]
+    _cargar_varios(s, archivos)
     return redirect(url_for("paso", n=1))
 
 
@@ -302,15 +368,13 @@ def abrir_del_equipo():
         abort(404)
     try:
         rutas = ESCRITORIO["abrir"](varios=(que == "bdua")) or []
-        for ruta in rutas:
-            if que == "nac":
-                _poner_nacional(s, os.path.basename(ruta), ruta=ruta)
-            else:
-                _poner_bdua(s, os.path.basename(ruta), ruta=ruta)
-        if rutas:
-            avisar("ok", f"Se cargaron {len(rutas)} archivo(s) desde el equipo.")
     except Exception as e:
-        avisar("err", f"No se pudo leer el archivo: {e}")
+        avisar_error(e, "No se pudo abrir la ventana para elegir archivos")
+        return redirect(url_for("paso", n=1))
+    poner = _poner_nacional if que == "nac" else _poner_bdua
+    bien = _cargar_varios(s, [(poner, os.path.basename(ruta), {"ruta": ruta}) for ruta in rutas])
+    if rutas and bien == len(rutas):
+        avisar("ok", f"Se cargaron {len(rutas)} archivo(s) desde el equipo.")
     return redirect(url_for("paso", n=1))
 
 # ------------------------------------------------------------------ paso 1: lectura directa desde SQL Server (HU-12)
@@ -351,13 +415,14 @@ def sql_accion():
                 raise S.ErrorSQL("Seleccione dos tablas diferentes: nacional (SALUS) y BDUA.")
             c = _conexion_de(f, s.sql)
             conn = S.abrir(c)
-            s.invalidar_desde(2)
             try:
-                nac, orig = S.cargar_tabla_sql(conn, S.referencia(c.base, tn), s.con, s.alias)
-                bdua = {t.partition(".")[2]: S.cargar_tabla_sql(conn, S.referencia(c.base, t), s.con, s.alias,
-                                                                       necesarias=(C.REQ_BDUA, [C.COLUMNA_AFL])) for t in tb}
+                with todo_o_nada(s.con):      # si se corta a mitad, siguen los datos y resultados que ya había
+                    nac, orig = S.cargar_tabla_sql(conn, S.referencia(c.base, tn), s.con, s.alias)
+                    bdua = {t.partition(".")[2]: S.cargar_tabla_sql(conn, S.referencia(c.base, t), s.con, s.alias,
+                                                                           necesarias=(C.REQ_BDUA, [C.COLUMNA_AFL])) for t in tb}
             finally:
                 conn.close()
+            s.invalidar_desde(2)
             s.liberar_tabla(s.nac)
             for viejo in s.bdua.values():
                 s.liberar_tabla(viejo)
@@ -369,10 +434,10 @@ def sql_accion():
                 s.bdua_headers[nombre] = nombres_efectivos(o, s.alias)
             s.invalidar_desde(2)
             avisar("ok", f"Se leyeron {fmt(len(nac))} filas de la base nacional y {len(bdua)} tabla(s) BDUA desde SQL Server. Nada se guardó en disco.")
-    except S.ErrorSQL as e:
-        avisar("err", S._sin_clave(str(e), c) if c else str(e))
-    except Exception as e:   # cualquier otro fallo al leer: se explica sin mostrar la clave
-        avisar("err", "No se pudo leer desde SQL Server: " + (S._sin_clave(str(e), c) if c else str(e))[:300])
+    except Exception as e:
+        if isinstance(e, S.ErrorSQL) and c:
+            e = S.ErrorSQL(S._sin_clave(str(e), c)).with_traceback(e.__traceback__)
+        avisar_error(e, "No se pudo leer desde SQL Server")
     return redirect(url_for("paso", n=1) + "#sql")
 
 
@@ -412,6 +477,14 @@ def _opciones(originales: list[str], efectivos: list[str], falta: str) -> list[s
     return primeras + [o for o in libres if o not in primeras]
 
 
+def _tabla_subida(campo: str) -> pd.DataFrame:
+    """La tabla pequeña (reglas, libreta, nombres...) que se eligió en ese campo."""
+    f = request.files.get(campo)
+    if not f or not f.filename:
+        raise ErrorUsuario("primero elija el archivo.")
+    return leer_tabla(f.filename, f.read())[0]
+
+
 def _alias_desde_form() -> list[dict]:
     vistos, res = set(), []
     for o, d in zip(request.form.getlist("al_origen"), request.form.getlist("al_destino")):
@@ -443,20 +516,19 @@ def alias_columnas():
         if accion == "agregar":
             nuevas.append(dict(origen="", destino=""))
         elif accion.startswith("quitar:"):
-            i = int(accion[7:]) if accion[7:].isdigit() else -1
+            i = _indice(accion)
             if 0 <= i < len(nuevas): nuevas.pop(i)
         elif accion == "restablecer":
             nuevas = C.alias_columnas_por_defecto()
         elif accion == "importar":
             try:
-                f = request.files.get("csv_alias")
-                t, _ = leer_tabla(f.filename, f.read())
+                t = _tabla_subida("csv_alias")
                 if not {"NOMBRE_EN_EL_ARCHIVO", "NOMBRE_EN_LA_APLICACION"} <= set(t.columns):
-                    raise ValueError("faltan las columnas NOMBRE_EN_EL_ARCHIVO y NOMBRE_EN_LA_APLICACION")
+                    raise ErrorUsuario("faltan las columnas NOMBRE_EN_EL_ARCHIVO y NOMBRE_EN_LA_APLICACION. Descargue la tabla y use ese mismo formato.")
                 nuevas = [dict(origen=a.strip(), destino=clave_columna(b)) for a, b in
                           zip(t["NOMBRE_EN_EL_ARCHIVO"], t["NOMBRE_EN_LA_APLICACION"]) if a.strip() and b.strip()]
             except Exception as e:
-                avisar("err", f"No se pudieron cargar los nombres de columnas: {e}"); return redirect(url_for("paso", n=1) + "#alias")
+                avisar_error(e, "No se pudieron cargar los nombres de columnas"); return redirect(url_for("paso", n=1) + "#alias")
         # la fila vacía recién agregada se conserva en pantalla pero no cuenta como alias
         s.alias = nuevas
     if [a for a in s.alias if a["origen"] and a["destino"]] != [a for a in antes_ if a["origen"] and a["destino"]]:
@@ -481,16 +553,16 @@ def ejecutar_2():
     if not llaves:
         avisar("err", "Marque al menos una forma de cruzar.")
         return redirect(url_for("paso", n=2))
-    s.llaves = llaves
     falta = P.columnas_llave_faltantes(s.nac, s.bdua, llaves)
     if falta:   # se avisa antes de cruzar y se explica qué hacer
-        s.invalidar_desde(3)
         avisar("err", f"La llave {C.COLUMNA_AFL} no está en: {', '.join(falta)}. Si la columna existe con otro nombre, "
                       "indíquelo en «Nombres de columnas» del paso 1; si no, desmarque esa opción.")
         return redirect(url_for("paso", n=2))
     deps = {x for x in re.split(r"[,\s;]+", s.deps) if x}
+    with todo_o_nada(s.con):       # si el cálculo falla, los resultados anteriores siguen disponibles
+        nuevo = P.cruzar(s.nac, s.bdua, {e.upper() for e in s.estados}, deps, llaves=llaves)
     s.invalidar_desde(3)
-    s.r2 = P.cruzar(s.nac, s.bdua, {e.upper() for e in s.estados}, deps, llaves=llaves)
+    s.cambiar("r2", nuevo); s.llaves = llaves
     s.paso_max = max(s.paso_max, 3)
     return redirect(url_for("paso", n=2))
 
@@ -514,31 +586,36 @@ def accion_3():
     if accion == "agregar":
         s.reglas_ips.append(dict(dep="05", city="", reg="*", ips="", alt="", nombre="")); s.invalidar_desde(3)
     elif accion.startswith("quitar:"):
-        i = int(accion[7:])
+        i = _indice(accion)
         if 0 <= i < len(s.reglas_ips): s.reglas_ips.pop(i); s.invalidar_desde(3)
     elif accion == "restablecer":
         s.reglas_ips = C.reglas_ips_por_defecto(); s.invalidar_desde(3)
     elif accion.startswith("crear:") and s.r3 is not None:
-        fila = s.r3.sin_regla.iloc[int(accion[6:])]
+        i = _indice(accion)
+        if not 0 <= i < len(s.r3.sin_regla):
+            avisar("err", "Esa lista de municipios cambió. Búsquelo de nuevo y pulse el botón otra vez.")
+            return redirect(url_for("paso", n=3) + "#resultados")
+        fila = s.r3.sin_regla.iloc[i]
         ips = "" if fila["IPS_MAS_FRECUENTE"] == "(vacía)" else fila["IPS_MAS_FRECUENTE"]
         s.reglas_ips.append(dict(dep=fila["DEPARTAMENTO"], city=fila["MUNICIPIO"], reg="*", ips=ips, alt="", nombre="")); s.invalidar_desde(3)
         return redirect(url_for("paso", n=3) + "#reglas")
     elif accion == "importar":
-        f = request.files.get("csv_reglas")
         try:
-            t, _ = leer_tabla(f.filename, f.read())
+            t = _tabla_subida("csv_reglas")
             g_ = lambda r, *ks: next((str(r[k]).strip() for k in ks if k in r), "")
             nuevas = [dict(dep=g_(r, "DEPARTAMENTO", "DEP").zfill(2), city=g_(r, "MUNICIPIO", "CIUDAD").zfill(3),
                            reg=(g_(r, "REGIMEN", "REG").upper() or "*"), ips=g_(r, "IPS_POR_DEFECTO", "IPS"),
                            alt=g_(r, "OTRAS_IPS_PERMITIDAS", "ALT"), nombre=g_(r, "NOMBRE")) for r in t.to_dict("records")]
             nuevas = [r for r in nuevas if r["city"].strip("0") and r["ips"]]
-            if not nuevas: raise ValueError("el CSV no tiene reglas con municipio e IPS")
+            if not nuevas: raise ErrorUsuario("el archivo no tiene reglas con municipio e IPS. Descargue las reglas y use ese mismo formato.")
             s.reglas_ips = nuevas; s.invalidar_desde(3)
         except Exception as e:
-            avisar("err", f"No se pudieron cargar las reglas: {e}")
+            avisar_error(e, "No se pudieron cargar las reglas")
     elif accion == "ejecutar":
+        with todo_o_nada(s.con):
+            nuevo = P.revisar_ips(s.r2.base, s.reglas_ips, s.aplicar_ips)
         s.invalidar_desde(4)
-        s.r3 = P.revisar_ips(s.r2.base, s.reglas_ips, s.aplicar_ips)
+        s.cambiar("r3", nuevo)
         s.paso_max = max(s.paso_max, 4)
     return redirect(url_for("paso", n=3) + ("#resultados" if accion == "ejecutar" else "#reglas"))
 
@@ -551,6 +628,13 @@ def reglas_csv():
 
 
 # ------------------------------------------------------------------ paso 4
+def _reglas_doc_malas(reglas: list[dict]) -> list[str]:
+    """Valores que no son un número: antes la regla se ignoraba sin avisar."""
+    nombres = {"min": "edad mínima", "max": "edad máxima", "dias": "días máximos"}
+    return [f"«{r[k]}» en {nombre} de {r['tipo'] or '(sin tipo)'}" for r in reglas for k, nombre in nombres.items()
+            if r[k] and not re.fullmatch(r"\d{1,6}(\.\d+)?", r[k])]
+
+
 @app.post("/paso/4/accion")
 @requiere_paso(4)
 def accion_4():
@@ -566,16 +650,21 @@ def accion_4():
     if accion == "agregar":
         s.reglas_doc.append(dict(tipo="", min="", max="", dias="")); s.invalidar_desde(4)
     elif accion.startswith("quitar:"):
-        i = int(accion[7:])
+        i = _indice(accion)
         if 0 <= i < len(s.reglas_doc): s.reglas_doc.pop(i); s.invalidar_desde(4)
+    elif malas := _reglas_doc_malas(s.reglas_doc):
+        avisar("err", f"Revise las reglas de edad: {'; '.join(malas)}. Escriba solo números o deje el campo vacío.")
+        return redirect(url_for("paso", n=4) + "#edades")
     elif accion == "ejecutar":
         try:
             ref = pd.Timestamp(s.fecha_ref)
             if pd.isna(ref): raise ValueError
         except Exception:
             avisar("err", "Elija la fecha de referencia."); return redirect(url_for("paso", n=4))
+        with todo_o_nada(s.con):
+            nuevo = P.revisar_documentos_y_contactos(s.r3.base, s.reglas_doc, ref, s.excluir_cn, s.nac_headers)
         s.invalidar_desde(5)
-        s.r4 = P.revisar_documentos_y_contactos(s.r3.base, s.reglas_doc, ref, s.excluir_cn, s.nac_headers)
+        s.cambiar("r4", nuevo)
         s.paso_max = max(s.paso_max, 6)      # el resumen (5) y las descargas y envíos (6)
     return redirect(url_for("paso", n=4) + ("#resultados" if accion == "ejecutar" else ""))
 
@@ -649,27 +738,38 @@ def _con_nombre(df, s: Sesion):
     return df.rename(columns=lambda c: orig.get(c, c))
 
 
+def _guardar(nombre: str, escribir, paso_: int, aviso: str = "Archivo guardado: {ruta}", volver: str | None = None) -> Response:
+    """Ventana de escritorio: la persona elige dónde guardar. Si no se puede escribir (archivo abierto en Excel, disco
+    lleno...) vuelve a la misma pantalla con la explicación, y no queda un archivo incompleto."""
+    try:
+        ruta = ESCRITORIO["guardar"](nombre)
+        if ruta:
+            escribir_completo(ruta, escribir)
+            avisar("ok", aviso.format(ruta=ruta))
+    except Exception as e:
+        avisar_error(e, f"No se pudo guardar «{nombre}»")
+    return redirect(volver or _volver(url_for("paso", n=paso_)))
+
+
+def _escribir_bytes(datos: bytes):
+    def escribir(ruta: str) -> None:
+        with open(ruta, "wb") as f:
+            f.write(datos)
+    return escribir
+
+
 def _entregar(tabla, formato: str, nombre: str) -> Response:
     """En la aplicación de escritorio se elige dónde guardar y se escribe directo en el disco (sin pasar por memoria);
     en el navegador se descarga."""
     if ESCRITORIO["guardar"]:
-        ruta = ESCRITORIO["guardar"](nombre)
-        if ruta:
-            a_archivo(tabla, ruta, formato)
-            avisar("ok", f"Archivo guardado: {ruta}")
-        return redirect(_volver(url_for("paso", n=6)))
+        return _guardar(nombre, lambda apoyo: a_archivo(tabla, apoyo, formato), 6)
     datos, mime = a_bytes(tabla, formato)
     return _descarga(datos, mime, nombre)
 
 
 def _descarga(datos: bytes, mime: str, nombre: str) -> Response:
     if ESCRITORIO["guardar"]:                  # la ventana de escritorio no descarga: se elige dónde guardar
-        ruta = ESCRITORIO["guardar"](nombre)
-        if ruta:
-            with open(ruta, "wb") as f:
-                f.write(datos)
-            avisar("ok", f"Archivo guardado: {ruta}")
-        return redirect(_volver(url_for("paso", n=1)))
+        return _guardar(nombre, _escribir_bytes(datos), 1)
     ascii_ = re.sub(r"[^\x20-\x7e]", "_", nombre).replace('"', "'")      # cabecera compatible + nombre real en UTF-8
     return Response(datos, mimetype=mime, headers={"Content-Disposition": f"attachment; filename=\"{ascii_}\"; filename*=UTF-8''{quote(nombre)}"})
 
@@ -731,12 +831,10 @@ def descargar_zip():
                     tabla.borrar()
 
     if ESCRITORIO["guardar"]:
-        ruta = ESCRITORIO["guardar"](nombre)
-        if ruta:
+        def en_ruta(ruta: str) -> None:
             with open(ruta, "wb") as f:
                 escribir(f)
-            avisar("ok", f"Archivo guardado: {ruta}")
-        return redirect(_volver(url_for("paso", n=6)))
+        return _guardar(nombre, en_ruta, 6)
     buf = io.BytesIO()
     escribir(buf)
     return _descarga(buf.getvalue(), "application/zip", nombre)
@@ -763,14 +861,20 @@ def _ajustes(s: Sesion) -> dict:
                     **E.SMTP_POR_DEFECTO, **guardado}
         if s.correo["forma"] not in FORMAS_ENVIO:
             s.correo["forma"] = "smtp"
+        s.correo["puerto"] = _puerto(s.correo["puerto"])       # correo.json se puede haber cambiado a mano
     return s.correo
+
+
+def _puerto(valor) -> int:
+    v = str(valor or "").strip()
+    return int(v) if v.isdigit() and 0 < int(v) < 65536 else 587
 
 
 def _guardar_en_equipo(s: Sesion) -> None:
     try:
         E.guardar_config(_carpeta_correo(), s.contactos, s.correo)
     except OSError as e:
-        avisar("err", f"Se guardó para esta sesión, pero no en el equipo ({e}).")
+        avisar_error(e, "Se guardó para esta sesión, pero no en el equipo")
 
 
 def _clave(s: Sesion) -> str:
@@ -793,6 +897,7 @@ def _correos(s: Sesion, municipios: list[dict] | None = None) -> list[dict]:
     un contacto distinto por régimen, ese municipio sale en un correo por contacto."""
     aj = _ajustes(s)
     enviados = {e["ID"]: e for e in s.envios if e.get("OK")}
+    ultimos = {e["ID"]: e for e in s.envios}               # el último intento de cada correo
     salida = []
     for carpeta in (municipios if municipios is not None else _municipios(s)):
         grupos: dict[str, tuple[dict | None, list]] = {}
@@ -811,7 +916,8 @@ def _correos(s: Sesion, municipios: list[dict] | None = None) -> list[dict]:
                                archivos=archivos, afiliados=afiliados, para=para, cc=cc, problema=problema,
                                campos=campos, asunto=E.una_linea(E.rellenar((c and c["asunto"]) or aj["asunto"], campos)),
                                cuerpo=E.rellenar((c and c["mensaje"]) or aj["mensaje"], campos),
-                               enviado=enviados.get(id_)))
+                               enviado=enviados.get(id_),
+                               fallo=ultimos[id_] if id_ in ultimos and not ultimos[id_].get("OK") else None))
     return salida
 
 
@@ -896,10 +1002,7 @@ def correo_ajustes():
     aj["zip"] = f.get("zip") == "1"
     for k in ("host", "usuario", "remitente"):
         aj[k] = f.get(k, aj.get(k, "")).strip()
-    try:
-        aj["puerto"] = int(f.get("puerto") or aj.get("puerto") or 587)
-    except ValueError:
-        aj["puerto"] = 587
+    aj["puerto"] = _puerto(f.get("puerto") or aj.get("puerto"))
     if f.get("clave"):
         s.clave_smtp = f.get("clave")         # solo en la memoria de la sesión
     if f.get("olvidar_clave"):
@@ -916,8 +1019,8 @@ def correo_ajustes():
                 with E.EnviadorOutlook():
                     pass
             avisar("ok", "La conexión funciona.")
-        except E.ErrorEnvio as e:
-            avisar("err", str(e))
+        except Exception as e:
+            avisar_error(e, "La conexión no funciona")
     else:
         avisar("ok", "Se guardaron el mensaje y la forma de envío.")
     return redirect(url_for("paso", n=6) + "#forma")
@@ -929,20 +1032,19 @@ def correo_contactos():
     s: Sesion = g.s; _ajustes(s); f = request.form; accion = f.get("accion", "guardar")
     if accion == "importar":
         try:
-            archivo = request.files.get("csv_contactos")
-            t, _ = leer_tabla(archivo.filename, archivo.read())
+            t = _tabla_subida("csv_contactos")
             nuevos = E.contactos_desde_filas(t.to_dict("records"))
             if not nuevos:
-                raise ValueError("no trae filas con MUNICIPIO o NOMBRE")
+                raise ErrorUsuario("el archivo no trae filas con MUNICIPIO o NOMBRE. Descargue la libreta y use ese mismo formato.")
             s.contactos = nuevos; avisar("ok", f"Se cargaron {len(nuevos)} contactos.")
         except Exception as e:
-            avisar("err", f"No se pudo cargar la libreta: {e}")
+            avisar_error(e, "No se pudo cargar la libreta")
             return redirect(url_for("paso", n=6) + "#libreta")
     else:
         campos = ("dep", "mun", "nombre", "reg", "para", "cc", "asunto", "mensaje")
         filas = zip(*(f.getlist(f"c_{k}") for k in campos))
         contactos = [E.contacto(*fila) for fila in filas]
-        quitar = int(accion.split(":")[1]) if accion.startswith("quitar:") and accion.split(":")[1].isdigit() else None
+        quitar = _indice(accion) if accion.startswith("quitar:") else None
         s.contactos = [c for i, c in enumerate(contactos) if i != quitar and (c["mun"] or c["nombre"])
                        and (c["para"] or c["cc"] or c["asunto"] or c["mensaje"])]
         if accion == "agregar":
@@ -978,15 +1080,26 @@ def registro_csv():
 def correo_revisar():
     """Vista previa antes de enviar: de un municipio (o un correo) o de todos, con casillas para elegir cuáles salen."""
     s: Sesion = g.s; aj = _ajustes(s)
-    correos = _correos(s)
-    if request.args.get("id"):
-        correos = [c for c in correos if c["id"] == request.args["id"]]
+    todos = correos = _correos(s)
+    if not todos:
+        avisar("err", "No hay archivos por municipio para enviar: la base final no tiene afiliados. Revise los pasos anteriores.")
+        return redirect(url_for("paso", n=6) + "#envios")
+    if request.args.get("reintentar"):
+        correos = [c for c in todos if c["fallo"]]
+        if not correos:
+            return redirect(url_for("paso", n=6) + "#registro")
+    elif request.args.get("id"):
+        correos = [c for c in todos if c["id"] == request.args["id"]]
+        if not correos:      # el identificador cambia al guardar el contacto (antes no tenía, o cambió de régimen): se busca el municipio
+            municipio = request.args["id"].rpartition("|")[0]
+            correos = [c for c in todos if c["municipio"] == municipio]
     elif request.args.get("municipio"):
         correos = [c for c in correos if c["municipio"] == request.args["municipio"]]
     if not correos:
         abort(404)
     return render_template("correo_revisar.html", n=6, aj=aj, correos=correos, forma=FORMAS_ENVIO[aj["forma"]],
-                           remitente=_remitente(aj), con_clave=bool(_clave(s)), todos=not request.args)
+                           remitente=_remitente(aj), con_clave=bool(_clave(s)), todos=not request.args,
+                           reintentar=bool(request.args.get("reintentar")))
 
 
 @app.post("/paso/6/correo/enviar")
@@ -995,6 +1108,7 @@ def correo_enviar():
     s: Sesion = g.s; aj = _ajustes(s)
     elegidos = set(request.form.getlist("id"))
     correos = [c for c in _correos(s) if c["id"] in elegidos and not c["problema"]]
+    omitidos = len(elegidos) - len(correos)              # su contacto cambió después de abrir la pantalla
     if not correos:
         avisar("err", "No hay correos listos para enviar: marque al menos uno que tenga correo de destino.")
         return redirect(_volver(url_for("paso", n=6)))
@@ -1032,21 +1146,25 @@ def correo_enviar():
                         anotar(c, "Borrador .eml descargado", ok=True)
                     else:
                         anotar(c, e.enviar(msg), ok=True)
-                except E.ErrorEnvio as err:
-                    anotar(c, "Error", str(err))
-    except E.ErrorEnvio as err:
-        avisar("err", str(err))
-        return redirect(_volver(url_for("paso", n=6)))
+                except Exception as err:            # un correo que falla no detiene los demás
+                    x = X.explicar(err)
+                    anotar(c, "Error", f"{x.texto} (Código {_anotar_error(err, x.clase)['CODIGO']})")
+    except Exception as err:
+        avisar_error(err, "No se pudo enviar")
+        if not filas:
+            return redirect(_volver(url_for("paso", n=6)))
     finally:
-        if filas:
-            s.envios.extend(filas)
-            E.anotar_registro(_carpeta_correo(), filas)
+        s.envios.extend(filas)
+        registrado = E.anotar_registro(_carpeta_correo(), filas) if filas else True
 
     bien = sum(1 for f_ in filas if f_["OK"])
     malos = len(filas) - bien
-    avisar("err" if malos else "ok", f"Listo: {bien} de {len(filas)} correo(s) " +
-           ("descargados como borrador" if forma == "eml" else "en Borradores de Outlook" if forma == "outlook_borrador" else "enviados") +
-           (f"; {malos} con problema (vea el registro abajo)." if malos else "."))
+    hecho = "descargados como borrador" if forma == "eml" else "en Borradores de Outlook" if forma == "outlook_borrador" else "enviados"
+    avisar("err" if malos else "ok", f"{'Atención' if malos else 'Listo'}: {bien} de {len(filas)} correo(s) {hecho}" +
+           (f"; {malos} con problema: aquí están, con la razón, para corregirlos y enviarlos otra vez." if malos else ".") +
+           (f" {omitidos} no se envió porque su contacto cambió: ábralo de nuevo." if omitidos == 1 else
+            f" {omitidos} no se enviaron porque sus contactos cambiaron: ábralos de nuevo." if omitidos > 1 else "") +
+           ("" if registrado else " No se pudo escribir el registro de envíos en este equipo: anote usted lo enviado."))
     if borradores:
         if len(borradores) == 1:
             nombre, datos = borradores[0]
@@ -1057,13 +1175,11 @@ def correo_enviar():
                     z.writestr(nombre_, datos_)
             nombre, datos = f"correos_por_municipio_{dt.date.today().isoformat()}.zip", buf.getvalue()
         if ESCRITORIO["guardar"]:
-            ruta = ESCRITORIO["guardar"](nombre)
-            if ruta:
-                with open(ruta, "wb") as f_:
-                    f_.write(datos)
-                avisar("ok", f"Borradores guardados en {ruta}. Ábralos con doble clic en Outlook y pulse Enviar.")
-            return redirect(url_for("paso", n=6) + "#registro")
+            return _guardar(nombre, _escribir_bytes(datos), 6, "Borradores guardados en {ruta}. Ábralos con doble clic en Outlook y pulse Enviar.",
+                            url_for("paso", n=6) + "#registro")
         return _descarga(datos, "message/rfc822" if nombre.endswith(".eml") else "application/zip", nombre)
+    if malos:
+        return redirect(url_for("correo_revisar", reintentar=1))
     return redirect(url_for("paso", n=6) + "#registro")
 
 
@@ -1097,11 +1213,10 @@ def prestadores_accion():
         s.prestadores = C.prestadores_por_defecto(); avisar("ok", "Se restableció la tabla de prestadores inicial.")
     elif accion == "importar":
         try:
-            f = request.files.get("csv_prestadores")
-            t, _ = leer_tabla(f.filename, f.read())
+            t = _tabla_subida("csv_prestadores")
             faltan = [c for c in ("ARCHIVO", "DEPARTAMENTO", "MUNICIPIO", "REGIMEN", "IPS_INCLUIDAS") if c not in t.columns]
             if faltan:
-                raise ValueError("faltan las columnas " + ", ".join(faltan))
+                raise ErrorUsuario(f"faltan las columnas {', '.join(faltan)}. Descargue la tabla y use ese mismo formato.")
             col = lambda n: t[n].fillna("").astype(str).str.strip() if n in t.columns else pd.Series("", index=t.index)
             nuevas = [dict(archivo=a, dep=d.zfill(2), mun=m.zfill(3), reg=(r.upper() or "*"), ips=(i or "*"),
                            sin_ips=x.upper() in ("SI", "SÍ", "S", "1", "X"), forzada=fz,
@@ -1110,31 +1225,60 @@ def prestadores_accion():
                                                               col("INCLUIR_SIN_IPS"), col("IPS_FORZADA"), col("ADICIONAL"), col("NOTA")) if a and d and m]
             s.prestadores = nuevas; avisar("ok", f"Se cargaron {len(nuevas)} reglas de prestadores.")
         except Exception as e:
-            avisar("err", f"No se pudo cargar la tabla de prestadores: {e}")
+            avisar_error(e, "No se pudo cargar la tabla de prestadores")
     return redirect(url_for("paso", n=6) + "#prestadores")
 
 
 # ------------------------------------------------------------------ varios
-@app.errorhandler(MemoryError)
-def sin_memoria(e):
-    return _aviso_sin_memoria()
+def _progreso(s: Sesion) -> str:
+    """Qué sigue cargado, para que la persona sepa que no perdió su trabajo."""
+    partes = ["la base nacional"] if s.nac is not None else []
+    if s.bdua:
+        partes.append("1 tabla BDUA" if len(s.bdua) == 1 else f"{len(s.bdua)} tablas BDUA")
+    if not partes:
+        return "Todavía no había archivos cargados."
+    return (f"No se perdió. Sigue cargado: {' y '.join(partes)}" +
+            (f", y puede entrar hasta el paso {s.paso_max}, «{PASOS[s.paso_max - 1][1]}»." if s.paso_max > 1 else "."))
 
 
-try:
-    import duckdb as _duckdb
+def _salidas() -> list[tuple[str, str]]:
+    """Botones de la pantalla de error. El primero nunca lleva a la misma página que acaba de fallar."""
+    n = _paso_actual()
+    destino = url_for("paso", n=n)
+    if request.method == "GET" and request.path == destino:
+        otro = n - 1 or 2
+        salidas = [("Intentar de nuevo", request.full_path.rstrip("?"))]
+        return salidas + ([(f"Ir a «{PASOS[otro - 1][1]}»", url_for("paso", n=otro))] if otro <= g.s.paso_max else [])
+    if request.path.startswith("/paso/6/correo"):
+        return [("Volver a los correos", destino + "#envios")]
+    return [(f"Volver a «{PASOS[n - 1][1]}»", destino)]
 
-    @app.errorhandler(_duckdb.OutOfMemoryException)
-    def sin_memoria_duckdb(e):
-        return _aviso_sin_memoria()
-except ImportError:  # pragma: no cover
-    pass
+
+@app.errorhandler(Exception)
+def error_general(e):
+    """Todo lo que ninguna pantalla manejó: se explica, se anota para TI y se ofrece cómo volver sin perder el trabajo."""
+    http = isinstance(e, HTTPException)
+    if http and (e.code or 500) < 400:         # redirecciones propias de Flask
+        return e
+    codigo = e.code if http else 500
+    if not hasattr(g, "s"):                    # todavía no hay sesión (acceso, archivos de estilo)
+        return Response("No se pudo abrir esta página. Abra la aplicación desde su acceso directo.", codigo, mimetype="text/plain")
+    x = X.explicar_http(codigo) if http and codigo < 500 else X.explicar(e)
+    ficha = _anotar_error(e, x.clase)
+    try:
+        if codigo != 413 and request.form.get("accion") == "auto":      # guardado automático: lo muestra la misma pantalla
+            return jsonify(error=f"No se pudo guardar. {x.texto} (Código {ficha['CODIGO']})"), codigo
+        return render_template("error.html", n=_paso_actual(), x=x, codigo=ficha["CODIGO"], detalle=X.texto_ti(ficha),
+                               progreso=_progreso(g.s), salidas=_salidas()), codigo
+    except Exception:                          # ni la pantalla de error se pudo armar (p. ej. sin memoria): lo mínimo, con salida
+        return Response(f'<!doctype html><html lang="es"><meta charset="utf-8"><title>Error</title><h1>{x.titulo}</h1><p>{x.que_paso}</p>'
+                        f'<p>{x.solucion}</p><p>Su trabajo sigue cargado. Código para TI: {ficha["CODIGO"]}</p>'
+                        f'<p><a href="/paso/1">Volver a la aplicación</a></p>', codigo)
 
 
-def _aviso_sin_memoria():
-    """En vez de un error 500: se explica qué hacer (la aplicación de escritorio ya trae el apoyo en disco activado)."""
-    avisar("err", "El equipo se quedó sin memoria para este paso. Cierre otros programas y vuelva a intentarlo. "
-                  "Si persiste, abra la aplicación de escritorio (usa apoyo en disco) o defina CRUCE_CARPETA_TRABAJO.")
-    return redirect(_volver(url_for("paso", n=1)))
+@app.get("/registro_errores.csv")
+def errores_csv():
+    return _descarga(X.leer(_carpeta_correo()), "text/csv; charset=utf-8", X.ARCHIVO_REGISTRO)
 
 
 @app.post("/mascara")

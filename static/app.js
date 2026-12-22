@@ -100,7 +100,8 @@
       const texto = $("[data-cedulas-texto]", doc).textContent;
       $$("[data-cedulas-texto]").forEach((e) => { e.textContent = texto; });
     } catch (e) {
-      recordar(); location.reload();
+      if (e instanceof TypeError) avisar("La aplicación no respondió. Revise que siga abierta; lo que ve en pantalla no se pierde.");
+      else { recordar(); location.reload(); }
     } finally {
       botones.forEach((b) => { b.disabled = false; });
     }
@@ -119,7 +120,7 @@
       datos.set("accion", "auto");
       try {
         const r = await enviar(form, datos);
-        if (!r.ok || !(r.headers.get("Content-Type") || "").includes("json")) throw new Error(r.status);
+        if (!(r.headers.get("Content-Type") || "").includes("json")) throw new Error(r.status);
         const res = await r.json();
         if (nota) nota.textContent = res.error || "Guardado.";
         if (res.filas) estados(form, res.filas);
@@ -165,7 +166,40 @@
 
   const sinTildes = (t) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
 
-  let espera = 0;
+  // ---------------------------------------------------------------- avisos y espera
+  function avisar(texto) {
+    $$(".aviso").forEach((a) => a.remove());
+    const a = document.createElement("div"), t = document.createElement("span"), b = document.createElement("button");
+    a.className = "aviso err"; a.setAttribute("role", "alert"); t.textContent = texto;
+    b.className = "btn sec"; b.type = "button"; b.dataset.cerrar = ""; b.textContent = "Entendido";
+    a.append(t, b); $("main").append(a);
+  }
+
+  async function copiar(boton) {
+    const texto = boton.dataset.copiar;
+    let listo = false;
+    try { await navigator.clipboard.writeText(texto); listo = true; }
+    catch (e) {                                // la ventana de escritorio puede no dar acceso al portapapeles
+      const c = document.createElement("textarea");
+      c.value = texto; c.className = "sr"; document.body.append(c); c.select();
+      try { listo = document.execCommand("copy"); } catch (e2) { /* se avisa abajo */ }
+      c.remove();
+    }
+    boton.textContent = listo ? "Copiado" : "No se pudo copiar";
+  }
+
+  // Un archivo más grande de lo que recibe el servidor se avisa antes de subirlo (si no, el navegador corta con un error)
+  function muyGrande(form) {
+    const limite = Number(document.body.dataset.limiteSubida);
+    const total = $$("input[type=file]", form).reduce((n, i) => n + Array.from(i.files).reduce((m, f) => m + f.size, 0), 0);
+    if (!limite || total < limite) return false;
+    avisar("Lo que eligió pesa " + (total / 1024 ** 3).toFixed(1).replace(".", ",") + " GB y en el navegador se admite hasta " +
+      (limite / 1024 ** 3).toFixed(0) + " GB. Use la aplicación de escritorio, cargue los archivos uno por uno o guárdelos como CSV.");
+    $$("input[type=file]", form).forEach((i) => { i.value = ""; });
+    return true;
+  }
+
+  let espera = 0, enCurso = false;             // enCurso: un doble clic no envía dos veces los mismos correos
   function ocupado() { clearTimeout(espera); espera = setTimeout(mostrarEspera, 400); }
   function mostrarEspera() {
     $$(".aviso").forEach((a) => a.remove());
@@ -191,6 +225,7 @@
       if (!t) return;
       if (t.closest("[data-pestanas]")) { e.preventDefault(); mostrarPestana(t.hash.slice(1)); history.replaceState(null, "", location.pathname + location.search); return; }
       if (t.dataset.abre) return abrir(t.dataset.abre);
+      if (t.dataset.copiar) { copiar(t); return; }
       if ("cerrar" in t.dataset) return t.closest(".aviso").remove();
       if (t.dataset.campo && campo) {
         campo.setRangeText(t.dataset.campo, campo.selectionStart, campo.selectionEnd, "end");
@@ -236,6 +271,8 @@
         raiz.dataset.modo = nuevo; datos.set("modo", nuevo); enviar(f, datos).catch(() => {});
         return;
       }
+      if (muyGrande(f)) { e.preventDefault(); return; }
+      if (enCurso) { e.preventDefault(); return; }
       if ("descarga" in f.dataset) return;     // baja un archivo: la página no cambia
       if (b && "resultado" in b.dataset) { recordar({ y: 0, abiertos: [], plegados: [] }); congelada = true; }
       else if (b && "arriba" in b.dataset) {      // la página siguiente se ve desde arriba
@@ -243,9 +280,10 @@
       }
       else if (b && b.value === "agregar") { recordar({ agregada: f.getAttribute("action") }); congelada = true; }
       else recordar();
+      enCurso = true;
       ocupado();
     });
   });
   window.addEventListener("pagehide", () => recordar());
-  window.addEventListener("pageshow", (e) => { congelada = false; clearTimeout(espera); if (e.persisted) $$(".aviso.espera").forEach((a) => a.remove()); });
+  window.addEventListener("pageshow", (e) => { congelada = false; enCurso = false; clearTimeout(espera); if (e.persisted) $$(".aviso.espera").forEach((a) => a.remove()); });
 })();

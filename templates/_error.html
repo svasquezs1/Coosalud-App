@@ -1,0 +1,10 @@
+<section class="tarjeta suelta error" role="alert">
+  <div><h2>Qué pasó</h2><p>{{ x.que_paso }}</p></div>
+  {% if x.solucion %}<div><h2>Cómo se soluciona</h2><p>{{ x.solucion }}</p></div>{% endif %}
+  {% if progreso %}<div><h2>Su trabajo</h2><p>{{ progreso }}</p></div>{% endif %}
+  <div class="fila">{% for texto, url in salidas %}<a class="btn {{ 'sec' if not loop.first }}" href="{{ url }}">{{ texto }}</a>{% endfor %}</div>
+  <details class="simple" id="detalle-ti"><summary>{{ icono('flecha') }}Detalle para TI · {{ codigo }}</summary>
+    <div class="columna"><p class="nota">No lleva datos de afiliados, correos ni claves. También quedó en el registro de errores de este equipo.</p>
+      <textarea class="detalle" rows="8" readonly aria-label="Detalle para TI">{{ detalle }}</textarea>
+      <div class="con-js"><button class="btn sec" type="button" data-copiar="{{ detalle }}">Copiar detalle para TI</button></div></div></details>
+</section>

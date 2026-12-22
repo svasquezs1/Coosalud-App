@@ -84,6 +84,36 @@ def configurar_memoria() -> None:
         os.makedirs(carpeta, exist_ok=True)
 
 
+def _mostrar_fallo(texto: str) -> None:
+    """La aplicación no alcanzó a abrir su ventana (y en Windows no hay consola): se avisa con un mensaje del sistema."""
+    print(texto, file=sys.stderr)
+    try:
+        if sys.platform == "win32":
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(None, texto, TITULO, 0x10)
+        elif sys.platform == "darwin":
+            import subprocess
+            subprocess.run(["osascript", "-e", "on run argv", "-e", "display alert (item 1 of argv) message (item 2 of argv) as critical",
+                            "-e", "end run", TITULO, texto], timeout=300, capture_output=True)
+    except Exception:
+        pass
+
+
+def arrancar() -> None:
+    try:
+        main()
+    except Exception as e:
+        from cruce import correo, errores
+        ficha = errores.ficha(e, "ARRANQUE", accion="abrir la aplicación")
+        carpeta = correo.carpeta_config()
+        anotado = errores.anotar(carpeta, ficha)
+        causa = ("Falta instalar un componente. Cierre y abra con el iniciador (iniciar.bat o iniciar.sh) para que lo instale."
+                 if isinstance(e, ImportError) else errores.explicar(e).texto)
+        _mostrar_fallo(f"No se pudo abrir la aplicación. {causa}\n\nCódigo para TI: {ficha['CODIGO']}\n{ficha['TIPO']}"
+                       + (f"\nRegistro: {carpeta / errores.ARCHIVO_REGISTRO}" if anotado else ""))
+        sys.exit(1)
+
+
 def main() -> None:
     os.environ.setdefault("CRUCE_HOST", "127.0.0.1")
     configurar_memoria()
@@ -123,7 +153,11 @@ def main() -> None:
         ultima_carpeta["ruta"] = os.path.dirname(ruta)
         return ruta
 
-    aplicacion.ESCRITORIO.update(abrir=abrir, guardar=guardar, llave=llave)
+    def trabajo(hay: bool) -> None:           # con datos cargados, cerrar la ventana pide confirmación
+        if ventana is not None:
+            ventana.confirm_close = hay
+
+    aplicacion.ESCRITORIO.update(abrir=abrir, guardar=guardar, llave=llave, trabajo=trabajo)
     hilo = threading.Thread(target=serve, args=(aplicacion.app,), daemon=True,
                             kwargs=dict(host="127.0.0.1", port=puerto, threads=4, channel_timeout=3600,
                                         max_request_body_size=1024 ** 3, inbuf_overflow=1024 ** 3, outbuf_overflow=1024 ** 3))
@@ -135,7 +169,9 @@ def main() -> None:
         sys.exit(codigo)
     ventana = webview.create_window(TITULO, f"http://127.0.0.1:{puerto}/entrar?llave={llave}",
                                     width=1280, height=860, min_size=(900, 600), text_select=True)
-    webview.start(private_mode=True)       # sin caché ni cookies guardadas en disco
+    textos = {"global.quitConfirmation": "Al cerrar se borran los archivos cargados y los resultados. ¿Cerrar la aplicación?",
+              "global.quit": "Cerrar", "global.cancel": "Cancelar"}
+    webview.start(private_mode=True, localization=textos)       # sin caché ni cookies guardadas en disco
     _cerrar_todo(aplicacion, motor)
     os._exit(0)                            # al cerrar la ventana termina todo (y la memoria con los datos se libera)
 
@@ -171,4 +207,4 @@ def _comprobar(puerto: int, llave: str) -> int:
 
 
 if __name__ == "__main__":
-    main()
+    arrancar()

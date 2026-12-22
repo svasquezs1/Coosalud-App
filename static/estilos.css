@@ -241,6 +241,10 @@ td select { min-width: 130px; }
 #muestra .cuerpo-correo { padding-top: 14px; border-top: 1px solid var(--linea2); }
 .vista { display: flex; flex-direction: column; gap: 12px; padding: 18px 20px; border-radius: 10px; background: var(--fondo); overflow-wrap: anywhere; }
 
+/* ---------- pantalla de error ---------- */
+.error > div > p { margin-top: 6px; max-width: 76ch; }
+.detalle { font: 13px/1.5 ui-monospace, Consolas, monospace; }
+
 /* ---------- avisos ---------- */
 .aviso { position: sticky; bottom: 16px; z-index: 5; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; min-height: 64px; padding: 10px 12px 10px 24px; border-radius: 12px; background: var(--aviso); color: #fff; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22); }
 .aviso.err { background: var(--aviso-mal); }
